@@ -76,103 +76,119 @@
   </div>
 
   <main id="main">
-    <!-- Hero Showcase Section -->
-    <section class="hero" aria-label="Whallie overview">
-      <div class="container hero-grid">
-        <div class="hero-title-wrap">
-          <h1 class="hero-title">
-            Play Everything
-            <span class="text-outline">On Windows</span>
+    <!-- Hero Section — Tactile Typography + Floating Animated File Formats -->
+    <section class="hero hero-tactile" aria-label="Whallie overview">
+      <div class="container hero-tactile-inner">
+        <!-- Row 1: Headline + Floating Toggle Pill -->
+        <div class="ht-row ht-row-1">
+          <h1 class="ht-headline">
+            <span class="ht-line-top">
+              <span class="ht-word">Playback</span>
+              <span class="ht-toggle-pill" aria-hidden="true">
+                <span class="ht-toggle-knob"></span>
+              </span>
+            </span>
+
+            <span class="ht-line-mid">
+              <span class="ht-slot-wrap" aria-hidden="true">
+                <!-- Floating detached cards bursting out top-left -->
+                <span class="fmt-card fmt-flac">
+                  <span class="fmt-card-head">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    <span>Lossless</span>
+                  </span>
+                  <span class="fmt-card-ext">.FLAC</span>
+                </span>
+
+                <span class="fmt-card fmt-png">
+                  <span class="fmt-card-head">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+                    <span>Image</span>
+                  </span>
+                  <span class="fmt-card-ext">.PNG</span>
+                </span>
+
+                <!-- Bordered slot window with fanned colorful format boxes -->
+                <span class="ht-slot">
+                  <span class="fmt-card fmt-mkv">
+                    <span class="fmt-card-head">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>
+                      <span>HD Video</span>
+                    </span>
+                    <span class="fmt-card-ext">.MKV</span>
+                  </span>
+
+                  <span class="fmt-card fmt-mp3">
+                    <span class="fmt-card-head">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                      <span>Audio</span>
+                    </span>
+                    <span class="fmt-card-ext">.MP3</span>
+                  </span>
+
+                  <span class="fmt-card fmt-mp4">
+                    <span class="fmt-card-head">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                      <span>Video</span>
+                    </span>
+                    <span class="fmt-card-ext">.MP4</span>
+                  </span>
+
+                  <span class="fmt-card fmt-pdf">
+                    <span class="fmt-card-head">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      <span>Docs</span>
+                    </span>
+                    <span class="fmt-card-ext">.PDF</span>
+                  </span>
+                </span>
+
+                <!-- Animated pointer badge hovering slot edge -->
+                <span class="ht-cursor">
+                  <svg viewBox="0 0 36 36" fill="none">
+                    <path d="M9 4.5 29.5 18.2 19.6 20.6 14.8 30.2 9 4.5Z" fill="#11161f" stroke="#ffffff" stroke-width="3" stroke-linejoin="round"/>
+                  </svg>
+                </span>
+              </span>
+
+              <span class="ht-word">that feels</span>
+            </span>
+
+            <span class="ht-line-bot">
+              <span class="ht-word ht-word-accent">effortless</span>
+
+              <span class="ht-badges" aria-hidden="true">
+                <span class="ht-badge ht-badge-dark">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg>
+                </span>
+                <span class="ht-badge ht-badge-glass">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.5"/><path d="M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2"/></svg>
+                </span>
+                <span class="ht-badge ht-badge-blue">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"/></svg>
+                </span>
+              </span>
+            </span>
           </h1>
         </div>
 
-        <div class="player-stage" aria-label="Interactive player mode preview">
-          <input type="radio" name="stage-mode" id="mode-video" class="mode-radio" checked>
-          <input type="radio" name="stage-mode" id="mode-music" class="mode-radio">
-          <input type="radio" name="stage-mode" id="mode-ambience" class="mode-radio">
-
-          <div class="stage-backdrop backdrop-video" aria-hidden="true"></div>
-          <div class="stage-backdrop backdrop-music" aria-hidden="true"></div>
-          <div class="stage-backdrop backdrop-ambience" aria-hidden="true"></div>
-          <div class="stage-mesh" aria-hidden="true"></div>
-
-          <div class="stage-topbar">
-            <span class="stage-brand-pill">
-              <span class="stage-dot" aria-hidden="true"></span>
-              Whallie Preview
-            </span>
-
-            <div class="mode-pills" role="group" aria-label="Preview modes">
-              <label for="mode-video" class="mode-pill">Video</label>
-              <label for="mode-music" class="mode-pill">Music</label>
-              <label for="mode-ambience" class="mode-pill">Ambience</label>
-            </div>
-          </div>
-
-          <div class="player-controls" aria-hidden="true">
-            <div class="scrub-track">
-              <div class="scrub-buffer"></div>
-              <div class="scrub-fill"></div>
-            </div>
-            <div class="controls-row">
-              <div class="ctrl-group">
-                <span class="ctrl-icon ctrl-icon-play">
-                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                </span>
-                <span class="ctrl-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-                </span>
-                <span class="ctrl-time">01:24 / 04:08</span>
-              </div>
-              <div class="ctrl-group">
-                <span class="ctrl-mode-label">
-                  <span class="lbl-video">Floating Controls · Live Scrub</span>
-                  <span class="lbl-music">Split Stage · Up Next Queue</span>
-                  <span class="lbl-ambience">Blurred Backdrop · Spatial Glow</span>
-                </span>
-                <span class="ctrl-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="hero-attribution">
-          <span>Windows 11 Desktop · Offline First · By Narotech Studio</span>
-        </div>
-
-        <p class="hero-description">
-          Whallie brings your local videos, music, photos, and documents into one calm, responsive Windows 11 app—with live ambience lighting, a built-in equalizer, color tuning, and Explorer-style browsing.
+        <p class="ht-subtitle">
+          Whallie brings your local videos, music, photos, and documents into one calm, responsive Windows 11 app—offline ready and built by Narotech Studio.
         </p>
-      </div>
-    </section>
 
-    <!-- Primary CTA Banner with Hover Wipe -->
-    <section class="cta-section" aria-label="Download Whallie">
-      <div class="container">
-        <a class="cta-banner" href="https://github.com/narotechindia-code/Whallie/releases/latest/download/Whallie-Setup-x64.exe">
-          <span class="cta-wipe" aria-hidden="true"></span>
-          <h2 class="cta-heading">Get <span class="outline">Whallie</span></h2>
-          <p class="cta-sub">Download the latest Windows 11 installer directly—no account, no ads, works offline.</p>
-          <span class="cta-arrow-box" aria-hidden="true">
-            <svg viewBox="0 0 64 32" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="4" y1="16" x2="58" y2="16"/>
-              <polyline points="44 4 58 16 44 28"/>
-            </svg>
-          </span>
-        </a>
+        <!-- Tactile Framed Download Button (replaces Get Started) -->
+        <div class="ht-cta-wrap">
+          <a class="ht-download-btn" href="https://github.com/narotechindia-code/Whallie/releases/latest/download/Whallie-Setup-x64.exe">
+            <span class="ht-download-text">Download</span>
+            <span class="ht-download-corner" aria-hidden="true"></span>
+          </a>
 
-        <div class="download-options-row">
-          <span class="download-meta">Free desktop release for 64-bit Windows 11. Automatic in-app updates included.</span>
-          <div class="download-links">
-            <a class="btn-secondary" href="https://github.com/narotechindia-code/Whallie/releases/latest/download/Whallie-Portable-x64.zip">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              Portable Edition
-            </a>
-            <a class="btn-secondary" href="./releases.html">
-              All Downloads
-            </a>
+          <div class="ht-sub-links">
+            <a href="https://github.com/narotechindia-code/Whallie/releases/latest/download/Whallie-Portable-x64.zip">Portable Edition</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="./releases.html">All Releases</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="./shortcuts.html">Shortcuts</a>
           </div>
         </div>
       </div>
