@@ -1,0 +1,44 @@
+# Secrets and environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+*.keystore
+
+# AI agent session logs
+.claude/sessions/
+.codex/sessions/
+
+# Build outputs & binaries
+target/
+winui/bin/
+winui/obj/
+dist/
+*.pdb
+*.exe
+*.dll
+*.zip
+*.msi
+
+# Runtime data & logs
+data/
+**/data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+crash*.log
+artwork_cache/
+screenshots/
+
+# OS & editor junk
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vs/
+.vscode/
+*.user
+*.suo
