@@ -491,7 +491,7 @@ public sealed class MpvPlayerService : IDisposable
         }
     }
 
-    private void InterpolateFrames(byte[] prev, byte[] curr, byte[] dst, int w, int h, float t, bool adaptive)
+    private unsafe void InterpolateFrames(byte[] prev, byte[] curr, byte[] dst, int w, int h, float t, bool adaptive)
     {
         int w2 = Math.Clamp((int)(t * 256f), 0, 256);
         int w1 = 256 - w2;
@@ -499,38 +499,42 @@ public sealed class MpvPlayerService : IDisposable
 
         Parallel.For(0, h, y =>
         {
-            int rowStart = y * stride;
-            int rowEnd = rowStart + stride;
-            if (!adaptive)
+            fixed (byte* pPrev = prev, pCurr = curr, pDst = dst)
             {
-                for (int i = rowStart; i < rowEnd; i += 4)
+                byte* sp = pPrev + y * stride;
+                byte* sc = pCurr + y * stride;
+                byte* dp = pDst + y * stride;
+                if (!adaptive)
                 {
-                    dst[i + 0] = (byte)((prev[i + 0] * w1 + curr[i + 0] * w2) >> 8);
-                    dst[i + 1] = (byte)((prev[i + 1] * w1 + curr[i + 1] * w2) >> 8);
-                    dst[i + 2] = (byte)((prev[i + 2] * w1 + curr[i + 2] * w2) >> 8);
-                    dst[i + 3] = 255;
+                    for (int x = 0; x < stride; x += 4)
+                    {
+                        dp[x + 0] = (byte)((sp[x + 0] * w1 + sc[x + 0] * w2) >> 8);
+                        dp[x + 1] = (byte)((sp[x + 1] * w1 + sc[x + 1] * w2) >> 8);
+                        dp[x + 2] = (byte)((sp[x + 2] * w1 + sc[x + 2] * w2) >> 8);
+                        dp[x + 3] = 255;
+                    }
                 }
-            }
-            else
-            {
-                for (int i = rowStart; i < rowEnd; i += 4)
+                else
                 {
-                    int b0 = prev[i + 0], g0 = prev[i + 1], r0 = prev[i + 2];
-                    int b1 = curr[i + 0], g1 = curr[i + 1], r1 = curr[i + 2];
-                    int diff = Math.Abs(b1 - b0) + Math.Abs(g1 - g0) + Math.Abs(r1 - r0);
-                    if (diff < 12 || diff > 210)
+                    for (int x = 0; x < stride; x += 4)
                     {
-                        dst[i + 0] = (byte)b1;
-                        dst[i + 1] = (byte)g1;
-                        dst[i + 2] = (byte)r1;
+                        int b0 = sp[x + 0], g0 = sp[x + 1], r0 = sp[x + 2];
+                        int b1 = sc[x + 0], g1 = sc[x + 1], r1 = sc[x + 2];
+                        int diff = Math.Abs(b1 - b0) + Math.Abs(g1 - g0) + Math.Abs(r1 - r0);
+                        if (diff < 12 || diff > 210)
+                        {
+                            dp[x + 0] = (byte)b1;
+                            dp[x + 1] = (byte)g1;
+                            dp[x + 2] = (byte)r1;
+                        }
+                        else
+                        {
+                            dp[x + 0] = (byte)((b0 * w1 + b1 * w2) >> 8);
+                            dp[x + 1] = (byte)((g0 * w1 + g1 * w2) >> 8);
+                            dp[x + 2] = (byte)((r0 * w1 + r1 * w2) >> 8);
+                        }
+                        dp[x + 3] = 255;
                     }
-                    else
-                    {
-                        dst[i + 0] = (byte)((b0 * w1 + b1 * w2) >> 8);
-                        dst[i + 1] = (byte)((g0 * w1 + g1 * w2) >> 8);
-                        dst[i + 2] = (byte)((r0 * w1 + r1 * w2) >> 8);
-                    }
-                    dst[i + 3] = 255;
                 }
             }
         });
@@ -725,10 +729,28 @@ public sealed class MpvPlayerService : IDisposable
                     int tgtFps = _targetFps > 0 ? _targetFps : (genEnabled ? 60 : 0);
                     double minOutInterval = tgtFps > 0 ? (1.0 / tgtFps) : 0.0;
 
+                    // Cap aspect-preserving software render surface to 720p pixel budget for silky fullscreen FPS
                     if (HasFile && (_forceRender || mpv.NeedsRender()))
                     {
                         _forceRender = false;
                         int w = _renderW, h = _renderH;
+                        if (VideoWidth > 0 && VideoHeight > 0)
+                        {
+                            double aspect = (double)VideoWidth / VideoHeight;
+                            if (aspect >= 1.0)
+                            {
+                                w = Math.Min(1280, Math.Max(320, _renderW));
+                                h = Math.Max(180, ((int)Math.Round(w / aspect)) & ~1);
+                                if (h > 720) { h = 720; w = Math.Max(320, ((int)Math.Round(h * aspect)) & ~1); }
+                            }
+                            else
+                            {
+                                h = Math.Min(720, Math.Max(180, _renderH));
+                                w = Math.Max(180, ((int)Math.Round(h * aspect)) & ~1);
+                            }
+                            _renderW = w;
+                            _renderH = h;
+                        }
                         int need = w * h * 4;
                         EnsureFrameBuffers(need);
 

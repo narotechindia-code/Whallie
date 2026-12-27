@@ -1,7 +1,7 @@
 # Whallie — Technical Architecture
 
 **Developer:** NaroTech Studio  
-**Version:** 26.12.28  
+**Version:** 26.12.29  
 **Platform:** Windows 11 (x86_64)  
 **Production UI:** Native WinUI 3 (Windows App SDK 2.7.2 + .NET 10, `winui\`)  
 **Media & Thumbnail Engine:** Dynamic `libmpv-2.dll` (FFmpeg + `libass` + D3D11VA/HW decode fallback)  

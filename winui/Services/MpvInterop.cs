@@ -36,6 +36,7 @@ public sealed unsafe class MpvNative : IDisposable
 
     public const int MPV_RENDER_PARAM_INVALID = 0;
     public const int MPV_RENDER_PARAM_API_TYPE = 1;
+    public const int MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 12;
     public const int MPV_RENDER_PARAM_SW_SIZE = 17;
     public const int MPV_RENDER_PARAM_SW_FORMAT = 18;
     public const int MPV_RENDER_PARAM_SW_STRIDE = 19;
@@ -178,16 +179,18 @@ public sealed unsafe class MpvNative : IDisposable
         size[1] = height;
         var fmt = Encoding.UTF8.GetBytes("bgr0\0");
         nuint strideVal = stride;
+        int noBlock = 0;
 
         fixed (byte* pFmt = fmt)
         fixed (byte* pBuf = buffer)
         {
-            var prm = stackalloc MpvRenderParam[5];
+            var prm = stackalloc MpvRenderParam[6];
             prm[0] = new MpvRenderParam { Type = MPV_RENDER_PARAM_SW_SIZE, Data = (nint)size };
             prm[1] = new MpvRenderParam { Type = MPV_RENDER_PARAM_SW_FORMAT, Data = (nint)pFmt };
             prm[2] = new MpvRenderParam { Type = MPV_RENDER_PARAM_SW_STRIDE, Data = (nint)(&strideVal) };
             prm[3] = new MpvRenderParam { Type = MPV_RENDER_PARAM_SW_POINTER, Data = (nint)pBuf };
-            prm[4] = new MpvRenderParam { Type = MPV_RENDER_PARAM_INVALID, Data = 0 };
+            prm[4] = new MpvRenderParam { Type = MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, Data = (nint)(&noBlock) };
+            prm[5] = new MpvRenderParam { Type = MPV_RENDER_PARAM_INVALID, Data = 0 };
             return _renderRender(_render, prm) >= 0;
         }
     }
