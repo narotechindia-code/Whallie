@@ -531,6 +531,9 @@ public sealed class AppSettings
     public int TargetFps { get; set; } = 0; // 0 = Auto (Source FPS), or 24..144
     public bool FrameGenEnabled { get; set; } = false;
     public string FrameGenMode { get; set; } = "MotionAdaptive"; // Smooth | MotionAdaptive
+    public bool FsrEnabled { get; set; } = false;
+    public int FsrTargetHeight { get; set; } = 0; // 0 = Auto/Window, 720, 1080, 1440, 2160
+    public double FsrSharpness { get; set; } = 0.65; // 0..1 RCAS sharpness
     public bool HideContinue { get; set; }
     public bool HideRecentAdded { get; set; }
     public bool HideMostPlayed { get; set; }

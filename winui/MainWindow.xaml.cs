@@ -79,6 +79,7 @@ public sealed partial class MainWindow : Window
     private string _springHoverKey = "";
     private WriteableBitmap? _videoBmp;
     private WriteableBitmap? _ambientBmp;
+    private D3D11FsrPresenter? _gpuPresenter;
     private string _lastGridTplKey = "";
     private string _lastListTplKey = "";
     private string _lastMenuSig = "";
@@ -139,7 +140,14 @@ public sealed partial class MainWindow : Window
         FpsTargetSlider.Value = App.Settings.TargetFps > 0 ? Math.Clamp(App.Settings.TargetFps, 24, 144) : 60;
         FpsTargetLabel.Text = App.Settings.TargetFps > 0 ? $"{App.Settings.TargetFps} FPS" : "Auto";
         SelectComboByTag(FrameGenModeCombo, App.Settings.FrameGenMode);
+        FsrToggle.IsOn = App.Settings.FsrEnabled;
+        FsrOptionsPanel.Visibility = App.Settings.FsrEnabled ? Visibility.Visible : Visibility.Collapsed;
+        SelectComboByTag(FsrResCombo, App.Settings.FsrTargetHeight.ToString());
+        FsrSharpSlider.Value = Math.Round(Math.Clamp(App.Settings.FsrSharpness, 0, 1) * 100);
+        FsrSharpLabel.Text = $"{(int)Math.Round(FsrSharpSlider.Value)}%";
         App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
+        App.Player.SetFsrConfig(App.Settings.FsrEnabled, App.Settings.FsrTargetHeight, App.Settings.FsrSharpness);
+        UpdateFsrFrameGenButtonText();
         HideContinueToggle.IsOn = App.Settings.HideContinue;
         HideRecentAddedToggle.IsOn = App.Settings.HideRecentAdded;
         HideMostPlayedToggle.IsOn = App.Settings.HideMostPlayed;
@@ -218,7 +226,28 @@ public sealed partial class MainWindow : Window
         {
             if (NowPlayingCanvas.ActualWidth > 100 && NowPlayingCanvas.ActualHeight > 100)
             {
-                App.Player.SetViewport((int)NowPlayingCanvas.ActualWidth, (int)NowPlayingCanvas.ActualHeight);
+                int cw = (int)NowPlayingCanvas.ActualWidth;
+                int ch = (int)NowPlayingCanvas.ActualHeight;
+                App.Player.SetViewport(cw, ch);
+                if (_gpuPresenter == null)
+                {
+                    var p = new D3D11FsrPresenter();
+                    if (p.Initialize(GpuVideoPanel, cw, ch))
+                    {
+                        _gpuPresenter = p;
+                        App.Player.AttachGpuPresenter(p);
+                        GpuVideoPanel.Visibility = Visibility.Visible;
+                        VideoImage.Visibility = Visibility.Collapsed;
+                    }
+                    else
+                    {
+                        p.Dispose();
+                    }
+                }
+                else
+                {
+                    _gpuPresenter.Resize(cw, ch);
+                }
                 ApplyVideoTransform();
             }
         };
@@ -257,7 +286,10 @@ public sealed partial class MainWindow : Window
             SaveResumeNow();
             App.SaveSettings();
             App.Scanner.Cancel();
+            App.Player.AttachGpuPresenter(null);
             App.Player.Dispose();
+            _gpuPresenter?.Dispose();
+            _gpuPresenter = null;
         };
     }
 
@@ -2823,50 +2855,58 @@ public sealed partial class MainWindow : Window
     {
         if (!_inNowPlayingVideo && !App.Player.HasFile) return;
 
-        bool presented = false;
-        if (_videoBmp != null)
+        // When D3D11 SwapChainPanel GPU presenter is active, skip CPU WriteableBitmap upload entirely!
+        if (_gpuPresenter?.IsInitialized == true)
         {
-            int curW = _videoBmp.PixelWidth, curH = _videoBmp.PixelHeight;
-            bool got;
-            int nw, nh;
-            using (var s = _videoBmp.PixelBuffer.AsStream())
+            _presentedFps = App.Player.OutputFps;
+        }
+        else
+        {
+            bool presented = false;
+            if (_videoBmp != null)
             {
-                got = App.Player.CopyFrameTo(s, curW, curH, out nw, out nh);
-            }
-            if (got)
-            {
-                if (nw != curW || nh != curH)
+                int curW = _videoBmp.PixelWidth, curH = _videoBmp.PixelHeight;
+                bool got;
+                int nw, nh;
+                using (var s = _videoBmp.PixelBuffer.AsStream())
                 {
-                    _videoBmp = new WriteableBitmap(nw, nh);
-                    VideoImage.Source = _videoBmp;
-                    using var s2 = _videoBmp.PixelBuffer.AsStream();
-                    App.Player.CopyFrameTo(s2, nw, nh, out _, out _);
+                    got = App.Player.CopyFrameTo(s, curW, curH, out nw, out nh);
                 }
+                if (got)
+                {
+                    if (nw != curW || nh != curH)
+                    {
+                        _videoBmp = new WriteableBitmap(nw, nh);
+                        VideoImage.Source = _videoBmp;
+                        using var s2 = _videoBmp.PixelBuffer.AsStream();
+                        App.Player.CopyFrameTo(s2, nw, nh, out _, out _);
+                    }
+                    _videoBmp.Invalidate();
+                    presented = true;
+                }
+            }
+            else if (App.Player.TryTakeFrame(out var bgra, out int w, out int h))
+            {
+                _videoBmp = new WriteableBitmap(w, h);
+                VideoImage.Source = _videoBmp;
+                using var s = _videoBmp.PixelBuffer.AsStream();
+                s.Seek(0, SeekOrigin.Begin);
+                int bytesToWrite = Math.Min(w * h * 4, Math.Min(bgra.Length, (int)s.Length));
+                s.Write(bgra, 0, bytesToWrite);
                 _videoBmp.Invalidate();
                 presented = true;
             }
-        }
-        else if (App.Player.TryTakeFrame(out var bgra, out int w, out int h))
-        {
-            _videoBmp = new WriteableBitmap(w, h);
-            VideoImage.Source = _videoBmp;
-            using var s = _videoBmp.PixelBuffer.AsStream();
-            s.Seek(0, SeekOrigin.Begin);
-            int bytesToWrite = Math.Min(w * h * 4, Math.Min(bgra.Length, (int)s.Length));
-            s.Write(bgra, 0, bytesToWrite);
-            _videoBmp.Invalidate();
-            presented = true;
-        }
 
-        if (presented) _presentedFramesWin++;
+            if (presented) _presentedFramesWin++;
 
-        long nowStamp = Stopwatch.GetTimestamp();
-        double elapsed = (nowStamp - _presentedWinStart) / (double)Stopwatch.Frequency;
-        if (elapsed >= 0.45)
-        {
-            _presentedFps = _presentedFramesWin / elapsed;
-            _presentedFramesWin = 0;
-            _presentedWinStart = nowStamp;
+            long nowStamp = Stopwatch.GetTimestamp();
+            double elapsed = (nowStamp - _presentedWinStart) / (double)Stopwatch.Frequency;
+            if (elapsed >= 0.45)
+            {
+                _presentedFps = _presentedFramesWin / elapsed;
+                _presentedFramesWin = 0;
+                _presentedWinStart = nowStamp;
+            }
         }
 
         // Real-time YouTube-style blurred live video ambient glow!
@@ -2932,21 +2972,26 @@ public sealed partial class MainWindow : Window
         FpsGeneratedText.Text = $"{genFps:F1} fps";
         FpsDroppedText.Text = App.Player.DroppedFrames.ToString();
         FpsDecoderText.Text = string.IsNullOrWhiteSpace(App.Player.HwDecActive) ? "Software" : App.Player.HwDecActive;
-        FpsResText.Text = App.Player.VideoWidth > 0 ? $"{App.Player.VideoWidth}×{App.Player.VideoHeight}" : "";
+        if (App.Player.IsGpuPresenterActive && App.Settings.FsrEnabled && App.Player.FsrRenderH > 0)
+            FpsResText.Text = $"{App.Player.VideoWidth}×{App.Player.VideoHeight} → {App.Player.FsrRenderW}×{App.Player.FsrRenderH} FSR 1";
+        else
+            FpsResText.Text = App.Player.VideoWidth > 0 ? $"{App.Player.VideoWidth}×{App.Player.VideoHeight}" : "";
 
-        if (App.Settings.FrameGenEnabled)
+        string pipe = App.Player.IsGpuPresenterActive ? (App.Player.UsingHardwareGpu ? "D3D11 GPU" : "D3D11 WARP") : "CPU";
+        if (App.Settings.FsrEnabled && App.Settings.FrameGenEnabled)
+            FpsStatusText.Text = $"{pipe} · FSR 1 + Frame Gen → {(App.Settings.TargetFps > 0 ? App.Settings.TargetFps : 60)} FPS";
+        else if (App.Settings.FsrEnabled)
+            FpsStatusText.Text = $"{pipe} · AMD FSR 1 (EASU + RCAS)";
+        else if (App.Settings.FrameGenEnabled)
         {
             int tgt = App.Settings.TargetFps > 0 ? App.Settings.TargetFps : 60;
-            FpsStatusText.Text = $"Interpolating ({App.Settings.FrameGenMode}) → {tgt} FPS";
+            FpsStatusText.Text = $"{pipe} · Interpolating ({App.Settings.FrameGenMode}) → {tgt} FPS";
         }
         else if (App.Settings.TargetFps > 0)
-        {
-            FpsStatusText.Text = $"Target cap: {App.Settings.TargetFps} FPS (Frame Gen off)";
-        }
+            FpsStatusText.Text = $"{pipe} · Target cap: {App.Settings.TargetFps} FPS";
         else
-        {
-            FpsStatusText.Text = "Native playback";
-        }
+            FpsStatusText.Text = $"{pipe} · Native playback";
+        UpdateFsrFrameGenButtonText();
     }
 
     private void FpsSidebarToggle_Click(object sender, RoutedEventArgs e)
@@ -3009,6 +3054,67 @@ public sealed partial class MainWindow : Window
         App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
         App.SaveSettings();
         UpdateFpsTelemetryUi();
+    }
+
+    private void UpdateFsrFrameGenButtonText()
+    {
+        if (BtnFsrFrameGen == null) return;
+        BtnFsrFrameGen.Content = App.Settings.FrameGenEnabled
+            ? $"GPU Frame Gen Active ({(App.Settings.TargetFps > 0 ? App.Settings.TargetFps : 144)} FPS) — Turn Off"
+            : "Enable GPU Frame Gen (144 FPS)";
+    }
+
+    private void FsrToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        App.Settings.FsrEnabled = FsrToggle.IsOn;
+        FsrOptionsPanel.Visibility = App.Settings.FsrEnabled ? Visibility.Visible : Visibility.Collapsed;
+        App.Player.SetFsrConfig(App.Settings.FsrEnabled, App.Settings.FsrTargetHeight, App.Settings.FsrSharpness);
+        App.SaveSettings();
+        UpdateFpsTelemetryUi();
+        ShowOsd("\uEC4A", App.Settings.FsrEnabled ? "AMD FSR 1 Upscaling On" : "AMD FSR 1 Upscaling Off");
+    }
+
+    private void FsrResCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingUi || FsrResCombo.SelectedItem is not ComboBoxItem ci) return;
+        if (int.TryParse(ci.Tag?.ToString(), out int h))
+        {
+            App.Settings.FsrTargetHeight = h;
+            App.Player.SetFsrConfig(App.Settings.FsrEnabled, h, App.Settings.FsrSharpness);
+            App.SaveSettings();
+            UpdateFpsTelemetryUi();
+        }
+    }
+
+    private void FsrSharpSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_updatingUi) return;
+        int pct = (int)Math.Round(e.NewValue);
+        FsrSharpLabel.Text = $"{pct}%";
+        App.Settings.FsrSharpness = pct / 100.0;
+        App.Player.SetFsrConfig(App.Settings.FsrEnabled, App.Settings.FsrTargetHeight, App.Settings.FsrSharpness);
+        App.SaveSettings();
+    }
+
+    private void BtnFsrFrameGen_Click(object sender, RoutedEventArgs e)
+    {
+        bool enable = !App.Settings.FrameGenEnabled;
+        bool prev = _updatingUi;
+        _updatingUi = true;
+        App.Settings.FrameGenEnabled = enable;
+        FrameGenToggle.IsOn = enable;
+        if (enable)
+        {
+            App.Settings.TargetFps = 144;
+            FpsTargetSlider.Value = 144;
+            FpsTargetLabel.Text = "144 FPS";
+        }
+        _updatingUi = prev;
+        App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
+        App.SaveSettings();
+        UpdateFpsTelemetryUi();
+        ShowOsd("\uEC4A", enable ? "GPU Frame Gen On (144 FPS)" : "GPU Frame Gen Off");
     }
 
     private void SaveResumeNow()

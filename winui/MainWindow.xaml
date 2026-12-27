@@ -1103,7 +1103,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="Whallie — NaroTech Studio" FontSize="14" FontWeight="Medium" />
-                                    <TextBlock x:Name="AboutSubtitle" Text="Version 26.12.29 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="AboutSubtitle" Text="Version 26.12.30 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <Button Content="Check for Updates" Click="CheckUpdates_Click" />
@@ -1139,7 +1139,14 @@
                     Background="#44000000"
                     IsHitTestVisible="False" />
 
-            <!-- Instant hardware-composited Rotate / Flip / Zoom video image -->
+            <!-- Hardware-accelerated Direct3D 11 SwapChainPanel (supports real AMD FSR 1 EASU + RCAS & GPU frame gen!) -->
+            <SwapChainPanel x:Name="GpuVideoPanel"
+                            HorizontalAlignment="Stretch"
+                            VerticalAlignment="Stretch"
+                            Visibility="Collapsed"
+                            IsHitTestVisible="False" />
+
+            <!-- Fallback CPU software-rendered video image (used only if D3D11 is unavailable) -->
             <Image x:Name="VideoImage"
                    Stretch="Uniform"
                    HorizontalAlignment="Center"
@@ -1446,8 +1453,9 @@
                 Background="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"
                 BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
                 BorderThickness="1"
-                Padding="20,18">
-            <StackPanel Spacing="16">
+                Padding="0">
+            <ScrollViewer MaxHeight="620" VerticalScrollBarVisibility="Auto" Padding="20,18">
+                <StackPanel Spacing="14">
                 <Grid ColumnSpacing="12">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel Spacing="2" VerticalAlignment="Center">
@@ -1509,6 +1517,44 @@
                     </Grid>
                 </StackPanel>
 
+                <!-- AMD FSR 1.0 GPU Upscaling (Toggle On to reveal Target Resolution, Sharpness & GPU Frame Gen) -->
+                <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="14,12">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="1" VerticalAlignment="Center">
+                                <TextBlock Text="AMD FSR 1 Upscaling" FontSize="13" FontWeight="Medium" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <TextBlock Text="GPU edge-adaptive scaling (EASU + RCAS)" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <ToggleSwitch x:Name="FsrToggle" Grid.Column="1" MinWidth="0" OnContent="On" OffContent="Off" Toggled="FsrToggle_Toggled" />
+                        </Grid>
+
+                        <StackPanel x:Name="FsrOptionsPanel" Visibility="Collapsed" Spacing="10">
+                            <StackPanel Spacing="5">
+                                <TextBlock Text="Target resolution" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <ComboBox x:Name="FsrResCombo" HorizontalAlignment="Stretch" SelectionChanged="FsrResCombo_Changed">
+                                    <ComboBoxItem Content="Auto (Match Window)" Tag="0" />
+                                    <ComboBoxItem Content="720p (1280×720)" Tag="720" />
+                                    <ComboBoxItem Content="1080p (1920×1080)" Tag="1080" />
+                                    <ComboBoxItem Content="1440p (2560×1440)" Tag="1440" />
+                                    <ComboBoxItem Content="4K (3840×2160)" Tag="2160" />
+                                </ComboBox>
+                            </StackPanel>
+
+                            <StackPanel Spacing="4">
+                                <Grid>
+                                    <TextBlock Text="Sharpness (RCAS)" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="FsrSharpLabel" Text="65%" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Slider x:Name="FsrSharpSlider" Minimum="0" Maximum="100" Value="65" StepFrequency="5" ValueChanged="FsrSharpSlider_ValueChanged" />
+                            </StackPanel>
+
+                            <Button x:Name="BtnFsrFrameGen" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Content="Enable GPU Frame Gen (144 FPS)" Click="BtnFsrFrameGen_Click" />
+                            <TextBlock Text="Uses GPU shader motion interpolation (true game-engine FSR 3 requires motion vectors not present in video files)." FontSize="10.5" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <!-- Real-Time Frame Generation -->
                 <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="14,12">
                     <StackPanel Spacing="12">
@@ -1530,7 +1576,8 @@
                         </StackPanel>
                     </StackPanel>
                 </Border>
-            </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
         </Border>
 
         <!-- Floating Bottom-RIGHT Restore/Expand Player Icon (births the full TransportBar smoothly from right side!) -->

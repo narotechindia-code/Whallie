@@ -34,11 +34,38 @@ public sealed class MpvPlayerService : IDisposable
     private int _generatedFramesWin;
     private long _fpsWinStartStamp = Stopwatch.GetTimestamp();
 
-    // Real-time Frame Generation & Ambient toggles
+    // Real-time Frame Generation, Ambient & GPU FSR 1 toggles
     private volatile bool _frameGenEnabled;
     private volatile int _targetFps; // 0 = Auto
     private volatile string _frameGenMode = "MotionAdaptive"; // Smooth | MotionAdaptive
     private volatile bool _ambientVisualActive;
+    private volatile bool _fsrEnabled;
+    private volatile int _fsrTargetHeight;
+    private float _fsrSharpness = 0.65f;
+    private volatile bool _flipH;
+    private volatile int _rotDeg;
+    private D3D11FsrPresenter? _gpuPresenter;
+
+    public bool IsGpuPresenterActive => _gpuPresenter?.IsInitialized == true;
+    public bool UsingHardwareGpu => _gpuPresenter?.UsingHardwareGpu == true;
+    public int FsrRenderW => _gpuPresenter?.RenderTargetW ?? 0;
+    public int FsrRenderH => _gpuPresenter?.RenderTargetH ?? 0;
+
+    public void AttachGpuPresenter(D3D11FsrPresenter? presenter) => _gpuPresenter = presenter;
+
+    public void SetFsrConfig(bool enabled, int targetHeight, double sharpness01)
+    {
+        _fsrEnabled = enabled;
+        _fsrTargetHeight = targetHeight;
+        _fsrSharpness = (float)Math.Clamp(sharpness01, 0.0, 1.0);
+        // Immediately re-present current GPU frame when toggling FSR even while paused!
+        var gpu = _gpuPresenter;
+        if (gpu?.IsInitialized == true && HasFile)
+        {
+            double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
+            gpu.RenderAndPresent(1f, 0, enabled, targetHeight, _fsrSharpness, false, 0, aspect);
+        }
+    }
 
     public const int AmbientW = 48;
     public const int AmbientH = 27;
@@ -96,6 +123,9 @@ public sealed class MpvPlayerService : IDisposable
         _frameGenEnabled = settings.FrameGenEnabled;
         _targetFps = settings.TargetFps;
         _frameGenMode = settings.FrameGenMode;
+        _fsrEnabled = settings.FsrEnabled;
+        _fsrTargetHeight = settings.FsrTargetHeight;
+        _fsrSharpness = (float)Math.Clamp(settings.FsrSharpness, 0.0, 1.0);
         _thread = new Thread(() => RunLoop(settings)) { IsBackground = true, Name = "whallie-mpv", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
@@ -266,10 +296,10 @@ public sealed class MpvPlayerService : IDisposable
     public void SetVolume(double vol01) => Enqueue(m => m.SetPropertyDouble("volume", Math.Clamp(vol01, 0, 1.5) * 100.0));
     public void SetMute(bool muted) => Enqueue(m => m.SetPropertyFlag("mute", muted));
     public void SetSpeed(double spd) => Enqueue(m => m.SetPropertyDouble("speed", Math.Clamp(spd, 0.25, 4.0)));
-    public void SetRotation(int deg) => Enqueue(m => { m.SetPropertyInt("video-rotate", ((deg % 360) + 360) % 360); _forceRender = true; });
+    public void SetRotation(int deg) { _rotDeg = ((deg % 360) + 360) % 360; Enqueue(m => { m.SetPropertyInt("video-rotate", _rotDeg); _forceRender = true; }); }
     public void SetAspectRatio(string val) => Enqueue(m => { m.SetProperty("video-aspect-override", val); _forceRender = true; });
     public void SetZoom(double zoom) => Enqueue(m => { m.SetPropertyDouble("video-zoom", Math.Log2(Math.Clamp(zoom, 0.25, 4.0))); _forceRender = true; });
-    public void SetFlip(bool hflip) => Enqueue(m => { m.SetProperty("vf", hflip ? "hflip" : ""); _forceRender = true; });
+    public void SetFlip(bool hflip) { _flipH = hflip; Enqueue(m => { m.SetProperty("vf", hflip ? "hflip" : ""); _forceRender = true; }); }
     public void SetHwAccel(string mode) => Enqueue(m => m.SetProperty("hwdec", mode));
     public void SetAudioDevice(string name) => Enqueue(m => m.SetProperty("audio-device", string.IsNullOrWhiteSpace(name) ? "auto" : name));
     public void SetAudioTrack(long id) => Enqueue(m => m.SetProperty("aid", id.ToString()));
@@ -777,6 +807,15 @@ public sealed class MpvPlayerService : IDisposable
 
                             PublishFrame(_currBuf, w, h);
 
+                            // Direct GPU SwapChainPanel path (zero WriteableBitmap CPU upload + real AMD FSR 1!)
+                            var gpuNow = _gpuPresenter;
+                            if (gpuNow?.IsInitialized == true)
+                            {
+                                gpuNow.UploadDecodedFrame(_currBuf, w, h);
+                                double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
+                                gpuNow.RenderAndPresent(1f, 0, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, false, 0, aspect);
+                            }
+
                             // Only compute ambient glow when Visual Ambience is actually active!
                             if (_ambientVisualActive && (++_ambientTick % 3) == 0)
                             {
@@ -786,23 +825,37 @@ public sealed class MpvPlayerService : IDisposable
                         }
                     }
 
-                    // Real-time Frame Generation by Temporal Interpolation (between decoded frames!)
+                    // Real-time Frame Generation by Temporal Interpolation (GPU shader fast-path hits 144 FPS!)
                     if (!producedRealFrame && HasFile && IsPlaying && genEnabled && _hasPrevFrame && _hasCurrFrame && minOutInterval > 0)
                     {
                         double sinceOut = (nowStamp - _lastOutputStamp) / freq;
                         double sinceCurr = (nowStamp - _currFrameStamp) / freq;
-                        if (sinceOut >= minOutInterval * 0.92 && sinceCurr < _smoothedIntervalSecs * 1.15)
+                        if (sinceOut >= minOutInterval * 0.90 && sinceCurr < _smoothedIntervalSecs * 1.15)
                         {
                             float t = (float)Math.Clamp(sinceCurr / Math.Max(0.008, _smoothedIntervalSecs), 0.0, 0.96);
-                            int w = _renderW, h = _renderH;
-                            int need = w * h * 4;
-                            if (_prevBuf.Length >= need && _currBuf.Length >= need && _interpBuf.Length >= need)
+                            var gpuFg = _gpuPresenter;
+                            if (gpuFg?.IsInitialized == true)
                             {
-                                bool adaptive = _frameGenMode != "Smooth";
-                                InterpolateFrames(_prevBuf, _currBuf, _interpBuf, w, h, t, adaptive);
-                                PublishFrame(_interpBuf, w, h);
-                                _lastOutputStamp = nowStamp;
-                                _generatedFramesWin++;
+                                int mode = _frameGenMode == "Smooth" ? 1 : 2;
+                                double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
+                                if (gpuFg.RenderAndPresent(t, mode, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, false, 0, aspect))
+                                {
+                                    _lastOutputStamp = nowStamp;
+                                    _generatedFramesWin++;
+                                }
+                            }
+                            else
+                            {
+                                int w = _renderW, h = _renderH;
+                                int need = w * h * 4;
+                                if (_prevBuf.Length >= need && _currBuf.Length >= need && _interpBuf.Length >= need)
+                                {
+                                    bool adaptive = _frameGenMode != "Smooth";
+                                    InterpolateFrames(_prevBuf, _currBuf, _interpBuf, w, h, t, adaptive);
+                                    PublishFrame(_interpBuf, w, h);
+                                    _lastOutputStamp = nowStamp;
+                                    _generatedFramesWin++;
+                                }
                             }
                         }
                     }
