@@ -1,6 +1,6 @@
 # Whallie — User Guide
 
-**NaroTech Studio | Version 26.12.30 | Windows 11**
+**NaroTech Studio | Version 26.12.31 | Windows 11**
 
 Whallie is a native, GPU-accelerated music and video player built in Rust with a glossy, iOS-inspired interface and uniform **Poppins** typography.
 

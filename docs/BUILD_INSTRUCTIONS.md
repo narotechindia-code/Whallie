@@ -1,7 +1,7 @@
 # Whallie — Build & Packaging Instructions
 
 **Developer:** NaroTech Studio  
-**Version:** 26.12.30  
+**Version:** 26.12.31  
 **Primary UI:** Native Windows 11 WinUI 3 (Windows App SDK 2.7.2 + .NET 10, self-contained)  
 **Media Engine:** Dynamic `libmpv-2.dll` (FFmpeg + Direct3D 11 HW decoding fallback)
 

@@ -218,6 +218,7 @@ public sealed class MediaItem : INotifyPropertyChanged
         }
     }
     public string DateModifiedText => MediaFormats.FormatDate(ModifiedAt);
+    public string DateAddedText => MediaFormats.FormatDate(AddedAt);
     public string FolderName => System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(Path) ?? "") is { Length: > 0 } n ? n : Path;
     public string FolderPath => System.IO.Path.GetDirectoryName(Path) ?? "";
     public bool HasDuration => DurationSecs > 0;
@@ -417,6 +418,7 @@ public sealed class ExplorerEntry : INotifyPropertyChanged
     public string Subtitle { get; set; } = "";
     public string TypeLabel { get; set; } = "";
     public string DateText { get; set; } = "";
+    public string DateAddedText { get; set; } = "";
     public string SizeText { get; set; } = "";
     public string DurationText { get; set; } = "";
     public bool HasDuration => !string.IsNullOrEmpty(DurationText);

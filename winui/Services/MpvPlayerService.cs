@@ -788,7 +788,11 @@ public sealed class MpvPlayerService : IDisposable
                         if (mpv.RenderBgra(w, h, _scratchBuf))
                         {
                             _gotFirstFrame = true;
-                            SetOpaqueAlpha64(_scratchBuf, need);
+                            var gpuActive = _gpuPresenter;
+                            bool useGpu = gpuActive?.IsInitialized == true;
+
+                            // Skip CPU alpha pass when GPU shader writes alpha = 1.0 directly!
+                            if (!useGpu) SetOpaqueAlpha64(_scratchBuf, need);
 
                             if (_hasCurrFrame)
                             {
@@ -805,20 +809,21 @@ public sealed class MpvPlayerService : IDisposable
                             _renderedFramesWin++;
                             producedRealFrame = true;
 
-                            PublishFrame(_currBuf, w, h);
-
-                            // Direct GPU SwapChainPanel path (zero WriteableBitmap CPU upload + real AMD FSR 1!)
-                            var gpuNow = _gpuPresenter;
-                            if (gpuNow?.IsInitialized == true)
+                            if (useGpu)
                             {
-                                gpuNow.UploadDecodedFrame(_currBuf, w, h);
+                                gpuActive!.UploadDecodedFrame(_currBuf, w, h);
                                 double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
-                                gpuNow.RenderAndPresent(1f, 0, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, false, 0, aspect);
+                                gpuActive.RenderAndPresent(1f, 0, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, false, 0, aspect);
+                            }
+                            else
+                            {
+                                PublishFrame(_currBuf, w, h);
                             }
 
                             // Only compute ambient glow when Visual Ambience is actually active!
                             if (_ambientVisualActive && (++_ambientTick % 3) == 0)
                             {
+                                if (useGpu) SetOpaqueAlpha64(_currBuf, need);
                                 BuildAmbientGlow(_currBuf, w, h);
                                 lock (_frameLock) { _hasNewAmbient = true; }
                             }

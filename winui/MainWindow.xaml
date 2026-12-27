@@ -554,6 +554,7 @@
                         <RowDefinition Height="Auto" /> <!-- Windows 11 Media Player SelectionCommandBar -->
                         <RowDefinition Height="Auto" /> <!-- Optional Music Now Playing Banner -->
                         <RowDefinition Height="*" />    <!-- Main Grid/List + Optional Details/Preview Pane -->
+                        <RowDefinition Height="Auto" /> <!-- Bottom File Explorer Status Bar (Size + Added Date) -->
                     </Grid.RowDefinitions>
 
                     <!-- Row 0: Section Header -->
@@ -759,12 +760,14 @@
                         </Grid.ColumnDefinitions>
 
                         <Grid Grid.Column="0">
-                            <!-- Icon / Tiles Grid (supports Drag OUT of app!) -->
+                            <!-- Icon / Tiles Grid (Single-click selects, Double-click / Enter opens, Drag OUT of app!) -->
                             <GridView x:Name="ExplorerGrid"
                                       Visibility="Visible"
                                       SelectionMode="Single"
-                                      IsItemClickEnabled="True"
-                                      ItemClick="ExplorerItem_Click"
+                                      IsItemClickEnabled="False"
+                                      IsDoubleTapEnabled="True"
+                                      DoubleTapped="Explorer_DoubleTapped"
+                                      KeyDown="Explorer_KeyDown"
                                       SelectionChanged="ExplorerSelection_Changed"
                                       SizeChanged="ExplorerGrid_SizeChanged"
                                       CanDragItems="True"
@@ -773,12 +776,14 @@
                                       ItemContainerStyle="{StaticResource WhallieCardGridItemStyle}"
                                       ItemTemplate="{StaticResource TplLarge}" />
 
-                            <!-- List / Details / Content View (supports Drag OUT of app!) -->
+                            <!-- List / Details / Content View (Single-click selects, Double-click / Enter opens, Drag OUT of app!) -->
                             <ListView x:Name="ExplorerList"
                                       Visibility="Collapsed"
                                       SelectionMode="Single"
-                                      IsItemClickEnabled="True"
-                                      ItemClick="ExplorerItem_Click"
+                                      IsItemClickEnabled="False"
+                                      IsDoubleTapEnabled="True"
+                                      DoubleTapped="Explorer_DoubleTapped"
+                                      KeyDown="Explorer_KeyDown"
                                       SelectionChanged="ExplorerSelection_Changed"
                                       CanDragItems="True"
                                       DragItemsStarting="Explorer_DragItemsStarting"
@@ -838,6 +843,29 @@
                             </ScrollViewer>
                         </Border>
                     </Grid>
+
+                    <!-- Row 5: Native File Explorer Bottom Status Bar (shows File Size & Added Date on click/select) -->
+                    <Border x:Name="ExplorerStatusBar"
+                            Grid.Row="5"
+                            Margin="0,8,0,0"
+                            Padding="12,6"
+                            CornerRadius="6"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="StatusItemCountText" Grid.Column="0" Text="0 items" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="StatusSelectedNameText" Grid.Column="1" Text="" FontSize="12" FontWeight="Medium" Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <TextBlock x:Name="StatusFileSizeText" Grid.Column="2" Text="" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="StatusAddedDateText" Grid.Column="3" Text="" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                        </Grid>
+                    </Border>
                 </Grid>
 
                 <!-- ===== PLAYLISTS & QUEUE PAGE ===== -->
@@ -1103,7 +1131,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="Whallie — NaroTech Studio" FontSize="14" FontWeight="Medium" />
-                                    <TextBlock x:Name="AboutSubtitle" Text="Version 26.12.30 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="AboutSubtitle" Text="Version 26.12.31 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <Button Content="Check for Updates" Click="CheckUpdates_Click" />
@@ -1526,7 +1554,7 @@
                                 <TextBlock Text="AMD FSR 1 Upscaling" FontSize="13" FontWeight="Medium" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                                 <TextBlock Text="GPU edge-adaptive scaling (EASU + RCAS)" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="FsrToggle" Grid.Column="1" MinWidth="0" OnContent="On" OffContent="Off" Toggled="FsrToggle_Toggled" />
+                            <ToggleSwitch x:Name="FsrToggle" Grid.Column="1" Width="44" MinWidth="0" Padding="0" Margin="0" HorizontalAlignment="Right" VerticalAlignment="Center" OnContent="" OffContent="" Toggled="FsrToggle_Toggled" />
                         </Grid>
 
                         <StackPanel x:Name="FsrOptionsPanel" Visibility="Collapsed" Spacing="10">
@@ -1564,7 +1592,7 @@
                                 <TextBlock Text="Frame Generation" FontSize="13" FontWeight="Medium" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                                 <TextBlock Text="Real-time interpolation between frames" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             </StackPanel>
-                            <ToggleSwitch x:Name="FrameGenToggle" Grid.Column="1" MinWidth="0" OnContent="On" OffContent="Off" Toggled="FrameGenToggle_Toggled" />
+                            <ToggleSwitch x:Name="FrameGenToggle" Grid.Column="1" Width="44" MinWidth="0" Padding="0" Margin="0" HorizontalAlignment="Right" VerticalAlignment="Center" OnContent="" OffContent="" Toggled="FrameGenToggle_Toggled" />
                         </Grid>
 
                         <StackPanel Spacing="5">

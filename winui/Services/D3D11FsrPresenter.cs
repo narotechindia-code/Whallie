@@ -446,7 +446,7 @@ float4 PSRcas(VSOut i) : SV_TARGET
                         Format = DXGI_FORMAT_B8G8R8A8_UNORM,
                         SampleDesc = new DXGI_SAMPLE_DESC { Count = 1, Quality = 0 },
                         BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                        BufferCount = 2,
+                        BufferCount = 3,
                         Scaling = DXGI_SCALING_STRETCH,
                         SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
                         AlphaMode = DXGI_ALPHA_MODE_IGNORE
@@ -464,21 +464,16 @@ float4 PSRcas(VSOut i) : SV_TARGET
                     Release(ref dxgiDevice);
                 }
 
-                // Attach swap chain to WinUI 3 SwapChainPanel via ISwapChainPanelNative
-                var panelNative = panel.As<object>();
-                nint unk = Marshal.GetIUnknownForObject(panelNative);
+                // Attach swap chain to WinUI 3 SwapChainPanel via CsWinRT NativeObject (reliable on .NET 10 WinAppSDK 2.7!)
+                nint unk = ((IWinRTObject)panel).NativeObject.ThisPtr;
+                int hrP = QueryInterface(unk, IID_ISwapChainPanelNative, out nint scpNative);
+                if (hrP < 0 || scpNative == 0) { LastError = $"QI ISwapChainPanelNative failed: 0x{hrP:X8}"; return false; }
                 try
                 {
-                    int hrP = QueryInterface(unk, IID_ISwapChainPanelNative, out nint scpNative);
-                    if (hrP < 0) { LastError = $"QI ISwapChainPanelNative failed: 0x{hrP:X8}"; return false; }
-                    try
-                    {
-                        int hrSet = ((delegate* unmanaged[Stdcall]<nint, nint, int>)Vtbl(scpNative, 3))(scpNative, _swapChain);
-                        if (hrSet < 0) { LastError = $"SetSwapChain failed: 0x{hrSet:X8}"; return false; }
-                    }
-                    finally { Release(ref scpNative); }
+                    int hrSet = ((delegate* unmanaged[Stdcall]<nint, nint, int>)Vtbl(scpNative, 3))(scpNative, _swapChain);
+                    if (hrSet < 0) { LastError = $"SetSwapChain failed: 0x{hrSet:X8}"; return false; }
                 }
-                finally { Marshal.Release(unk); }
+                finally { Release(ref scpNative); }
 
                 if (!CompileShaders()) return false;
                 if (!CreatePipelineState()) return false;
@@ -626,7 +621,7 @@ float4 PSRcas(VSOut i) : SV_TARGET
             _panelH = nh;
             Release(ref _backRtv);
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, uint, int, uint, int>)Vtbl(_swapChain, 13))(
-                _swapChain, 2, (uint)_panelW, (uint)_panelH, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+                _swapChain, 3, (uint)_panelW, (uint)_panelH, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
             CreateBackbufferRtv();
         }
     }
@@ -825,8 +820,9 @@ float4 PSRcas(VSOut i) : SV_TARGET
             nint clrF = 0;
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &clrF);
 
-            // Present with SyncInterval=0 (zero blocking; caller paces at 60/90/120/144 Hz!)
-            int hr = ((delegate* unmanaged[Stdcall]<nint, uint, uint, int>)Vtbl(_swapChain, 8))(_swapChain, 0, 0);
+            // Present with SyncInterval=0 + DXGI_PRESENT_DO_NOT_WAIT (0x8): NEVER stalls decode thread if DWM queue is full!
+            int hr = ((delegate* unmanaged[Stdcall]<nint, uint, uint, int>)Vtbl(_swapChain, 8))(_swapChain, 0, 0x8u);
+            if (hr == unchecked((int)0x887A000A)) return false; // DXGI_ERROR_WAS_STILL_DRAWING
             return hr >= 0;
         }
     }

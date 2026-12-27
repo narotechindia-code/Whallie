@@ -73,6 +73,8 @@ public sealed partial class MainWindow : Window
     private bool _dialogOpen;
     private bool _internalDragActive;
     private bool _playerDismissed;
+    private long _dismissedAtTick;
+    private Microsoft.UI.Xaml.Media.Animation.Storyboard? _barAnimSb;
     private CancellationTokenSource? _driveProbeCts;
     private DispatcherTimer? _springHoverTimer;
     private Action? _springHoverAction;
@@ -228,25 +230,31 @@ public sealed partial class MainWindow : Window
             {
                 int cw = (int)NowPlayingCanvas.ActualWidth;
                 int ch = (int)NowPlayingCanvas.ActualHeight;
+                double sx = GpuVideoPanel.CompositionScaleX > 0 ? GpuVideoPanel.CompositionScaleX : 1.0;
+                double sy = GpuVideoPanel.CompositionScaleY > 0 ? GpuVideoPanel.CompositionScaleY : 1.0;
+                int pw = Math.Max(64, (int)Math.Round(cw * sx));
+                int ph = Math.Max(64, (int)Math.Round(ch * sy));
                 App.Player.SetViewport(cw, ch);
                 if (_gpuPresenter == null)
                 {
                     var p = new D3D11FsrPresenter();
-                    if (p.Initialize(GpuVideoPanel, cw, ch))
+                    if (p.Initialize(GpuVideoPanel, pw, ph))
                     {
                         _gpuPresenter = p;
                         App.Player.AttachGpuPresenter(p);
                         GpuVideoPanel.Visibility = Visibility.Visible;
                         VideoImage.Visibility = Visibility.Collapsed;
+                        LogGpu($"D3D11 initialized ({(p.UsingHardwareGpu ? "Hardware GPU" : "WARP")}) {pw}x{ph}");
                     }
                     else
                     {
+                        LogGpu($"D3D11 fallback to CPU: {p.LastError}");
                         p.Dispose();
                     }
                 }
                 else
                 {
-                    _gpuPresenter.Resize(cw, ch);
+                    _gpuPresenter.Resize(pw, ph);
                 }
                 ApplyVideoTransform();
             }
@@ -739,6 +747,8 @@ public sealed partial class MainWindow : Window
     private void BottomHoverZone_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
         if (!App.Settings.HoverShowBottomBar) return;
+        // Ignore mouse hovering off the Dismiss button for 1000ms so bottom bar stays closed cleanly!
+        if (_playerDismissed && Environment.TickCount64 - _dismissedAtTick < 1000) return;
         _lastPointerMoveTick = Environment.TickCount64;
         if (_playerDismissed)
             SetPlayerDismissed(false);
@@ -746,30 +756,40 @@ public sealed partial class MainWindow : Window
             SetControlsVisibility(true);
     }
 
+    private static void LogGpu(string line)
+    {
+        try { File.AppendAllText(Path.Combine(App.Paths.LogsDir, "gpu.log"), $"[{DateTime.Now:O}] {line}\n"); } catch { }
+    }
+
     private void SetPlayerDismissed(bool dismiss)
     {
         if (_playerDismissed == dismiss) return;
         _playerDismissed = dismiss;
+        _barAnimSb?.Stop();
         var ease = new Microsoft.UI.Xaml.Media.Animation.CubicEase { EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseInOut };
         var sb = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        _barAnimSb = sb;
 
         if (dismiss)
         {
+            _dismissedAtTick = Environment.TickCount64;
+            FpsSidebar.Visibility = Visibility.Collapsed;
             RestoreArtImage.Source = BarArtImage.Source;
             RestoreArtIcon.Visibility = BarArtImage.Source != null ? Visibility.Collapsed : Visibility.Visible;
 
-            var sx = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 0.08, Duration = TimeSpan.FromMilliseconds(240), EasingFunction = ease };
+            var sx = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 0.08, Duration = TimeSpan.FromMilliseconds(180), EasingFunction = ease };
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(sx, TransportTransform);
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(sx, "ScaleX");
-            var sy = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 0.08, Duration = TimeSpan.FromMilliseconds(240), EasingFunction = ease };
+            var sy = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 0.08, Duration = TimeSpan.FromMilliseconds(180), EasingFunction = ease };
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(sy, TransportTransform);
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(sy, "ScaleY");
-            var ty = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 22, Duration = TimeSpan.FromMilliseconds(240), EasingFunction = ease };
+            var ty = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 22, Duration = TimeSpan.FromMilliseconds(180), EasingFunction = ease };
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(ty, TransportTransform);
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(ty, "TranslateY");
             sb.Children.Add(sx); sb.Children.Add(sy); sb.Children.Add(ty);
             TransportBar.Opacity = 0;
             TransportBar.IsHitTestVisible = false;
+            BottomHoverZone.IsHitTestVisible = false;
             sb.Completed += (_, _) =>
             {
                 if (!_playerDismissed) return;
@@ -777,16 +797,28 @@ public sealed partial class MainWindow : Window
                 BtnRestorePlayer.Visibility = Visibility.Visible;
                 BottomHoverZone.IsHitTestVisible = App.Settings.HoverShowBottomBar && (_inNowPlayingVideo || _inNowPlayingMusic);
                 var pop = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
-                var px = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.45, To = 1.0, Duration = TimeSpan.FromMilliseconds(200), EasingFunction = new Microsoft.UI.Xaml.Media.Animation.BackEase { Amplitude = 0.35, EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut } };
+                var px = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.45, To = 1.0, Duration = TimeSpan.FromMilliseconds(180), EasingFunction = new Microsoft.UI.Xaml.Media.Animation.BackEase { Amplitude = 0.35, EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut } };
                 Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(px, RestoreTransform);
                 Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(px, "ScaleX");
-                var py = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.45, To = 1.0, Duration = TimeSpan.FromMilliseconds(200), EasingFunction = new Microsoft.UI.Xaml.Media.Animation.BackEase { Amplitude = 0.35, EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut } };
+                var py = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.45, To = 1.0, Duration = TimeSpan.FromMilliseconds(180), EasingFunction = new Microsoft.UI.Xaml.Media.Animation.BackEase { Amplitude = 0.35, EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut } };
                 Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(py, RestoreTransform);
                 Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(py, "ScaleY");
                 pop.Children.Add(px); pop.Children.Add(py);
                 pop.Begin();
             };
             sb.Begin();
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, async () =>
+            {
+                await Task.Delay(230);
+                if (_playerDismissed && TransportBar.Visibility == Visibility.Visible)
+                {
+                    TransportBar.Visibility = Visibility.Collapsed;
+                    BtnRestorePlayer.Visibility = Visibility.Visible;
+                    RestoreTransform.ScaleX = 1.0;
+                    RestoreTransform.ScaleY = 1.0;
+                    BottomHoverZone.IsHitTestVisible = App.Settings.HoverShowBottomBar && (_inNowPlayingVideo || _inNowPlayingMusic);
+                }
+            });
             ShowOsd("\uE70D", "Player minimized (Ctrl+H)");
         }
         else
@@ -800,13 +832,13 @@ public sealed partial class MainWindow : Window
             TransportTransform.TranslateY = 22;
             TransportBar.Opacity = 1;
 
-            var sx = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.1, To = 1.0, Duration = TimeSpan.FromMilliseconds(260), EasingFunction = ease };
+            var sx = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.1, To = 1.0, Duration = TimeSpan.FromMilliseconds(220), EasingFunction = ease };
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(sx, TransportTransform);
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(sx, "ScaleX");
-            var sy = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.1, To = 1.0, Duration = TimeSpan.FromMilliseconds(260), EasingFunction = ease };
+            var sy = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.1, To = 1.0, Duration = TimeSpan.FromMilliseconds(220), EasingFunction = ease };
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(sy, TransportTransform);
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(sy, "ScaleY");
-            var ty = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 22, To = 0, Duration = TimeSpan.FromMilliseconds(260), EasingFunction = ease };
+            var ty = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 22, To = 0, Duration = TimeSpan.FromMilliseconds(220), EasingFunction = ease };
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(ty, TransportTransform);
             Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(ty, "TranslateY");
             sb.Children.Add(sx); sb.Children.Add(sy); sb.Children.Add(ty);
@@ -1378,6 +1410,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(UpdateGridItemWidth);
         UpdateSelectionBar();
         ExplorerCountText.Text = _explorerItems.Count == 1 ? "1 item" : $"{_explorerItems.Count} items";
+        UpdateExplorerStatusBar(null);
         ExplorerEmptyText.Visibility = _explorerItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ExplorerEmptyText.Text = _activeSection switch
         {
@@ -1465,6 +1498,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(UpdateGridItemWidth);
         UpdateSelectionBar();
         ExplorerCountText.Text = _explorerItems.Count == 1 ? "1 item" : $"{_explorerItems.Count} items";
+        UpdateExplorerStatusBar(null);
         ExplorerEmptyText.Visibility = _explorerItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ExplorerEmptyText.Text = "No subfolders or supported media/documents in this folder.";
     }
@@ -1687,6 +1721,7 @@ public sealed partial class MainWindow : Window
         Subtitle = m.MetaLine,
         TypeLabel = m.Format,
         DateText = m.DateModifiedText,
+        DateAddedText = m.DateAddedText,
         SizeText = m.SizeText,
         DurationText = m.DurationText,
         Glyph = m.MediaGlyph,
@@ -1915,9 +1950,8 @@ public sealed partial class MainWindow : Window
 
     private void ExplorerSearch_Changed(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args) => RefreshExplorer();
 
-    private void ExplorerItem_Click(object sender, ItemClickEventArgs e)
+    private void OpenExplorerEntry(ExplorerEntry entry)
     {
-        if (e.ClickedItem is not ExplorerEntry entry) return;
         UpdateInspector(entry);
         if (entry.IsFolder)
         {
@@ -1930,10 +1964,57 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void Explorer_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        var entry = (e.OriginalSource as FrameworkElement)?.DataContext as ExplorerEntry
+                 ?? (sender as ListViewBase)?.SelectedItem as ExplorerEntry;
+        if (entry != null) OpenExplorerEntry(entry);
+    }
+
+    private void Explorer_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter && (sender as ListViewBase)?.SelectedItem is ExplorerEntry entry)
+        {
+            OpenExplorerEntry(entry);
+            e.Handled = true;
+        }
+    }
+
+    private void ExplorerItem_Click(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is ExplorerEntry entry) OpenExplorerEntry(entry);
+    }
+
     private void ExplorerSelection_Changed(object sender, SelectionChangedEventArgs e)
     {
         var item = (sender as ListViewBase)?.SelectedItem as ExplorerEntry;
+        UpdateExplorerStatusBar(item);
         if (item != null) UpdateInspector(item);
+    }
+
+    private void UpdateExplorerStatusBar(ExplorerEntry? entry)
+    {
+        if (StatusItemCountText == null) return;
+        StatusItemCountText.Text = _explorerItems.Count == 1 ? "1 item" : $"{_explorerItems.Count} items";
+        if (entry == null)
+        {
+            StatusSelectedNameText.Text = "Single-click to select · Double-click to open";
+            StatusFileSizeText.Text = "";
+            StatusAddedDateText.Text = "";
+            return;
+        }
+        StatusSelectedNameText.Text = entry.Name;
+        if (entry.IsFolder)
+        {
+            StatusFileSizeText.Text = entry.CountOrMeta;
+            StatusAddedDateText.Text = !string.IsNullOrEmpty(entry.DateText) ? $"Modified: {entry.DateText}" : "";
+        }
+        else
+        {
+            StatusFileSizeText.Text = !string.IsNullOrEmpty(entry.SizeText) ? $"Size: {entry.SizeText}" : "";
+            var added = !string.IsNullOrEmpty(entry.DateAddedText) ? entry.DateAddedText : entry.DateText;
+            StatusAddedDateText.Text = !string.IsNullOrEmpty(added) ? $"Added: {added}" : "";
+        }
     }
 
     private async void UpdateInspector(ExplorerEntry entry)
