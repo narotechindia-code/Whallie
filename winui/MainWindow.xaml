@@ -993,6 +993,17 @@
                                     <ToggleSwitch x:Name="AutoHideVideoToggle" Header="Video" MinWidth="0" OnContent="On" OffContent="Off" Toggled="SettingsToggle_Changed" />
                                     <ToggleSwitch x:Name="AutoHideImageToggle" Header="Images" MinWidth="0" OnContent="On" OffContent="Off" Toggled="SettingsToggle_Changed" />
                                 </StackPanel>
+                                <Grid ColumnSpacing="16" Margin="0,4,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="1">
+                                        <TextBlock Text="Hover bottom edge to show player bar" FontSize="13" FontWeight="Medium" />
+                                        <TextBlock Text="When turned off, hovering at the bottom won't auto-reveal a hidden player bar (click video, corner icon, or press Ctrl+H)" FontSize="11.5" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="HoverShowBottomBarToggle" Grid.Column="1" MinWidth="0" OnContent="On" OffContent="Off" Toggled="SettingsToggle_Changed" />
+                                </Grid>
                             </StackPanel>
                         </Border>
 
@@ -1092,7 +1103,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="Whallie — NaroTech Studio" FontSize="14" FontWeight="Medium" />
-                                    <TextBlock x:Name="AboutSubtitle" Text="Version 26.12.27 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="AboutSubtitle" Text="Version 26.12.28 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <Button Content="Check for Updates" Click="CheckUpdates_Click" />
@@ -1401,6 +1412,12 @@
                                 </Flyout>
                             </Button.Flyout>
                         </Button>
+                        <Button x:Name="BtnFpsSidebar" Height="34" Padding="8,0" CornerRadius="6" Background="Transparent" BorderThickness="0" ToolTipService.ToolTip="FPS &amp; Frame Generation" Click="FpsSidebarToggle_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <FontIcon Glyph="&#xEC4A;" FontSize="14" />
+                                <TextBlock x:Name="BarFpsBadgeText" Text="FPS" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                         <Button x:Name="BtnFullscreen" Style="{StaticResource TransportIconButtonStyle}" ToolTipService.ToolTip="Fullscreen (F)" Click="Fullscreen_Click"><FontIcon x:Name="BarFullscreenIcon" Glyph="&#xE740;" FontSize="15" /></Button>
                         <Button x:Name="BtnMiniPlayer" Style="{StaticResource TransportIconButtonStyle}" ToolTipService.ToolTip="Mini Player (Picture-in-Picture)" Click="MiniPlayer_Click"><FontIcon Glyph="&#xE944;" FontSize="15" /></Button>
                         <Button x:Name="BtnMore" Style="{StaticResource TransportIconButtonStyle}" ToolTipService.ToolTip="More options">
@@ -1413,6 +1430,100 @@
                     </StackPanel>
                 </Grid>
             </Grid>
+        </Border>
+
+        <!-- FPS & Real-Time Frame Generation Sidebar -->
+        <Border x:Name="FpsSidebar"
+                Grid.Row="2"
+                Grid.RowSpan="2"
+                Canvas.ZIndex="108"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,12,14,104"
+                Width="312"
+                CornerRadius="12"
+                Background="#EB16181D"
+                BorderBrush="#33FFFFFF"
+                BorderThickness="1"
+                Padding="18,16">
+            <StackPanel Spacing="14">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="FPS &amp; Frame Generation" FontSize="14" FontWeight="SemiBold" Foreground="White" />
+                        <TextBlock x:Name="FpsStatusText" Text="Native playback" FontSize="11" Foreground="#B4BCC8" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Width="30" Height="30" Padding="0" Background="Transparent" BorderThickness="0" CornerRadius="6" ToolTipService.ToolTip="Close" Click="FpsSidebarClose_Click">
+                        <FontIcon Glyph="&#xE711;" FontSize="12" Foreground="White" />
+                    </Button>
+                </Grid>
+
+                <!-- Live Telemetry Card -->
+                <Border CornerRadius="8" Background="#22FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="14,12">
+                    <Grid RowSpacing="8" ColumnSpacing="10">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                        <StackPanel Grid.Row="0" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Bottom">
+                            <TextBlock x:Name="FpsPresentedText" Text="0.0" FontSize="30" FontWeight="Bold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" LineHeight="32" />
+                            <TextBlock Text="FPS" FontSize="12" FontWeight="SemiBold" Foreground="#C4CCD8" VerticalAlignment="Bottom" Margin="0,0,0,5" />
+                            <TextBlock x:Name="FpsResText" Text="" FontSize="11" Foreground="#9EA7B6" VerticalAlignment="Bottom" Margin="8,0,0,6" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="0">
+                            <TextBlock Text="Source" FontSize="10.5" Foreground="#9EA7B6" />
+                            <TextBlock x:Name="FpsSourceText" Text="—" FontSize="12.5" FontWeight="SemiBold" Foreground="White" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.Column="1">
+                            <TextBlock Text="Generated" FontSize="10.5" Foreground="#9EA7B6" />
+                            <TextBlock x:Name="FpsGeneratedText" Text="0.0 fps" FontSize="12.5" FontWeight="SemiBold" Foreground="White" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="0">
+                            <TextBlock Text="Decoder" FontSize="10.5" Foreground="#9EA7B6" />
+                            <TextBlock x:Name="FpsDecoderText" Text="—" FontSize="12" FontWeight="Medium" Foreground="White" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.Column="1">
+                            <TextBlock Text="Dropped" FontSize="10.5" Foreground="#9EA7B6" />
+                            <TextBlock x:Name="FpsDroppedText" Text="0" FontSize="12" FontWeight="Medium" Foreground="White" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Target FPS Adjuster -->
+                <StackPanel Spacing="6">
+                    <Grid>
+                        <TextBlock Text="Target FPS" FontSize="12.5" FontWeight="Medium" Foreground="White" />
+                        <TextBlock x:Name="FpsTargetLabel" Text="Auto" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" HorizontalAlignment="Right" />
+                    </Grid>
+                    <Slider x:Name="FpsTargetSlider" Minimum="24" Maximum="144" Value="60" StepFrequency="1" ValueChanged="FpsTargetSlider_ValueChanged" />
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Button Content="Auto" Tag="0" Padding="7,4" MinWidth="0" FontSize="11" Click="FpsPreset_Click" />
+                        <Button Content="30" Tag="30" Padding="7,4" MinWidth="0" FontSize="11" Click="FpsPreset_Click" />
+                        <Button Content="60" Tag="60" Padding="7,4" MinWidth="0" FontSize="11" Click="FpsPreset_Click" />
+                        <Button Content="90" Tag="90" Padding="7,4" MinWidth="0" FontSize="11" Click="FpsPreset_Click" />
+                        <Button Content="120" Tag="120" Padding="7,4" MinWidth="0" FontSize="11" Click="FpsPreset_Click" />
+                        <Button Content="144" Tag="144" Padding="7,4" MinWidth="0" FontSize="11" Click="FpsPreset_Click" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Real-Time Frame Generation -->
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <StackPanel Spacing="1" VerticalAlignment="Center">
+                        <TextBlock Text="Frame Generation" FontSize="12.5" FontWeight="Medium" Foreground="White" />
+                        <TextBlock Text="Real-time interpolation between frames" FontSize="10.5" Foreground="#9EA7B6" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="FrameGenToggle" Grid.Column="1" MinWidth="0" OnContent="On" OffContent="Off" Foreground="White" Toggled="FrameGenToggle_Toggled" />
+                </Grid>
+
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <TextBlock Text="Interpolation mode" FontSize="12" Foreground="#D0D6E0" VerticalAlignment="Center" />
+                    <ComboBox x:Name="FrameGenModeCombo" Grid.Column="1" MinWidth="148" SelectionChanged="FrameGenModeCombo_Changed">
+                        <ComboBoxItem Content="Motion-Adaptive" Tag="MotionAdaptive" />
+                        <ComboBoxItem Content="Smooth Blend" Tag="Smooth" />
+                    </ComboBox>
+                </Grid>
+            </StackPanel>
         </Border>
 
         <!-- Floating Bottom-RIGHT Restore/Expand Player Icon (births the full TransportBar smoothly from right side!) -->

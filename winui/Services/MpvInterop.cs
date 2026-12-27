@@ -141,6 +141,11 @@ public sealed unsafe class MpvNative : IDisposable
         SetOption("volume-max", "150");
         SetOption("ytdl", "no");
         SetOption("hr-seek", "default");
+        SetOption("vd-lavc-threads", "0");
+        SetOption("framedrop", "vo");
+        SetOption("sws-scaler", "fast-bilinear");
+        SetOption("video-latency-hacks", "yes");
+        SetOption("correct-pts", "yes");
         if (audioNull) SetOption("ao", "null");
 
         var rc = _initialize(_handle);

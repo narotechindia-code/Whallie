@@ -84,6 +84,11 @@ public sealed partial class MainWindow : Window
     private string _lastMenuSig = "";
     private DispatcherTimer _frameTimer;
     private DispatcherTimer _osdTimer;
+    private DispatcherTimer _videoTapTimer;
+    private int _presentedFramesWin;
+    private long _presentedWinStart = Stopwatch.GetTimestamp();
+    private double _presentedFps;
+    private long _lastFpsUiTick;
     private double _auroraPhase;
     private long _lastProgressReload;
     private long _lastResumeSave;
@@ -129,6 +134,12 @@ public sealed partial class MainWindow : Window
         AutoHideMusicToggle.IsOn = App.Settings.AutoHideMusic;
         AutoHideVideoToggle.IsOn = App.Settings.AutoHideVideo;
         AutoHideImageToggle.IsOn = App.Settings.AutoHideImage;
+        HoverShowBottomBarToggle.IsOn = App.Settings.HoverShowBottomBar;
+        FrameGenToggle.IsOn = App.Settings.FrameGenEnabled;
+        FpsTargetSlider.Value = App.Settings.TargetFps > 0 ? Math.Clamp(App.Settings.TargetFps, 24, 144) : 60;
+        FpsTargetLabel.Text = App.Settings.TargetFps > 0 ? $"{App.Settings.TargetFps} FPS" : "Auto";
+        SelectComboByTag(FrameGenModeCombo, App.Settings.FrameGenMode);
+        App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
         HideContinueToggle.IsOn = App.Settings.HideContinue;
         HideRecentAddedToggle.IsOn = App.Settings.HideRecentAdded;
         HideMostPlayedToggle.IsOn = App.Settings.HideMostPlayed;
@@ -188,7 +199,18 @@ public sealed partial class MainWindow : Window
         _osdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
         _osdTimer.Tick += (_, _) => { _osdTimer.Stop(); OsdPill.Opacity = 0; };
 
-        _frameTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _videoTapTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        _videoTapTimer.Tick += (_, _) =>
+        {
+            _videoTapTimer.Stop();
+            if (_inNowPlayingVideo)
+                SetPlayerDismissed(!_playerDismissed);
+        };
+
+        // VSync-locked DWM frame presentation (zero DispatcherTimer 15.6ms judder!)
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += OnCompositionRendering;
+
+        _frameTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
         _frameTimer.Tick += FrameTimer_Tick;
         _frameTimer.Start();
 
@@ -230,6 +252,8 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnCompositionRendering;
+            _videoTapTimer.Stop();
             SaveResumeNow();
             App.SaveSettings();
             App.Scanner.Cancel();
@@ -682,6 +706,7 @@ public sealed partial class MainWindow : Window
 
     private void BottomHoverZone_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
+        if (!App.Settings.HoverShowBottomBar) return;
         _lastPointerMoveTick = Environment.TickCount64;
         if (_playerDismissed)
             SetPlayerDismissed(false);
@@ -718,7 +743,7 @@ public sealed partial class MainWindow : Window
                 if (!_playerDismissed) return;
                 TransportBar.Visibility = Visibility.Collapsed;
                 BtnRestorePlayer.Visibility = Visibility.Visible;
-                BottomHoverZone.IsHitTestVisible = _inNowPlayingVideo || _inNowPlayingMusic;
+                BottomHoverZone.IsHitTestVisible = App.Settings.HoverShowBottomBar && (_inNowPlayingVideo || _inNowPlayingMusic);
                 var pop = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
                 var px = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 0.45, To = 1.0, Duration = TimeSpan.FromMilliseconds(200), EasingFunction = new Microsoft.UI.Xaml.Media.Animation.BackEase { Amplitude = 0.35, EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut } };
                 Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(px, RestoreTransform);
@@ -1016,7 +1041,7 @@ public sealed partial class MainWindow : Window
         {
             TransportBar.Opacity = op;
             TransportBar.IsHitTestVisible = show;
-            BottomHoverZone.IsHitTestVisible = !show;
+            BottomHoverZone.IsHitTestVisible = !show && App.Settings.HoverShowBottomBar;
             AppTitleBar.Opacity = op;
         }
         else
@@ -2794,8 +2819,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void FrameTimer_Tick(object? sender, object e)
+    private void OnCompositionRendering(object? sender, object e)
     {
+        if (!_inNowPlayingVideo && !App.Player.HasFile) return;
+
+        bool presented = false;
         if (_videoBmp != null)
         {
             int curW = _videoBmp.PixelWidth, curH = _videoBmp.PixelHeight;
@@ -2815,6 +2843,7 @@ public sealed partial class MainWindow : Window
                     App.Player.CopyFrameTo(s2, nw, nh, out _, out _);
                 }
                 _videoBmp.Invalidate();
+                presented = true;
             }
         }
         else if (App.Player.TryTakeFrame(out var bgra, out int w, out int h))
@@ -2826,10 +2855,24 @@ public sealed partial class MainWindow : Window
             int bytesToWrite = Math.Min(w * h * 4, Math.Min(bgra.Length, (int)s.Length));
             s.Write(bgra, 0, bytesToWrite);
             _videoBmp.Invalidate();
+            presented = true;
+        }
+
+        if (presented) _presentedFramesWin++;
+
+        long nowStamp = Stopwatch.GetTimestamp();
+        double elapsed = (nowStamp - _presentedWinStart) / (double)Stopwatch.Frequency;
+        if (elapsed >= 0.45)
+        {
+            _presentedFps = _presentedFramesWin / elapsed;
+            _presentedFramesWin = 0;
+            _presentedWinStart = nowStamp;
         }
 
         // Real-time YouTube-style blurred live video ambient glow!
-        if (App.Settings.Ambience.VisualActive && _inNowPlayingVideo)
+        bool ambOn = App.Settings.Ambience.VisualActive && _inNowPlayingVideo;
+        App.Player.SetAmbientVisualActive(ambOn);
+        if (ambOn)
         {
             if (_ambientBmp == null)
             {
@@ -2843,14 +2886,27 @@ public sealed partial class MainWindow : Window
             }
             if (ambUpdated) _ambientBmp.Invalidate();
         }
+    }
+
+    private void FrameTimer_Tick(object? sender, object e)
+    {
+        App.Player.SetAmbientVisualActive(App.Settings.Ambience.VisualActive && _inNowPlayingVideo);
 
         // Subtle animated Aurora shift for Music banner & dedicated Music stage
         if (App.Settings.Ambience.VisualActive && (MusicBanner.Visibility == Visibility.Visible || _inNowPlayingMusic))
         {
-            _auroraPhase += 0.015;
+            _auroraPhase += 0.08;
             double op = 0.50 + 0.22 * Math.Sin(_auroraPhase);
             MusicAuroraGlow.Opacity = op;
             MusicStageAuroraGlow.Opacity = op;
+        }
+
+        // Update live FPS readout on Transport Bar & FPS Sidebar (~4 Hz)
+        var nowTick = Environment.TickCount64;
+        if (nowTick - _lastFpsUiTick >= 240)
+        {
+            _lastFpsUiTick = nowTick;
+            UpdateFpsTelemetryUi();
         }
 
         bool autoHideNow = (_inNowPlayingVideo && (App.Settings.AutoHideVideo || _isFullscreen || _isMiniPlayer)) ||
@@ -2858,9 +2914,101 @@ public sealed partial class MainWindow : Window
                            (_inImageViewer && (App.Settings.AutoHideImage || _isFullscreen));
         if (autoHideNow && !_controlsDimmed)
         {
-            if (Environment.TickCount64 - _lastPointerMoveTick > 2500)
+            if (nowTick - _lastPointerMoveTick > 2500)
                 SetControlsVisibility(false);
         }
+    }
+
+    private void UpdateFpsTelemetryUi()
+    {
+        double shownFps = App.Player.IsPlaying ? Math.Max(_presentedFps, App.Player.OutputFps) : _presentedFps;
+        BarFpsBadgeText.Text = App.Player.HasFile && shownFps > 0.5 ? $"{shownFps:F0}" : "FPS";
+        if (FpsSidebar.Visibility != Visibility.Visible) return;
+
+        double srcFps = App.Player.SourceFps;
+        double genFps = App.Player.GeneratedFps;
+        FpsPresentedText.Text = shownFps > 0.1 ? $"{shownFps:F1}" : "0.0";
+        FpsSourceText.Text = srcFps > 0.5 ? $"{srcFps:F2} fps" : "—";
+        FpsGeneratedText.Text = $"{genFps:F1} fps";
+        FpsDroppedText.Text = App.Player.DroppedFrames.ToString();
+        FpsDecoderText.Text = string.IsNullOrWhiteSpace(App.Player.HwDecActive) ? "Software" : App.Player.HwDecActive;
+        FpsResText.Text = App.Player.VideoWidth > 0 ? $"{App.Player.VideoWidth}×{App.Player.VideoHeight}" : "";
+
+        if (App.Settings.FrameGenEnabled)
+        {
+            int tgt = App.Settings.TargetFps > 0 ? App.Settings.TargetFps : 60;
+            FpsStatusText.Text = $"Interpolating ({App.Settings.FrameGenMode}) → {tgt} FPS";
+        }
+        else if (App.Settings.TargetFps > 0)
+        {
+            FpsStatusText.Text = $"Target cap: {App.Settings.TargetFps} FPS (Frame Gen off)";
+        }
+        else
+        {
+            FpsStatusText.Text = "Native playback";
+        }
+    }
+
+    private void FpsSidebarToggle_Click(object sender, RoutedEventArgs e)
+    {
+        bool open = FpsSidebar.Visibility != Visibility.Visible;
+        FpsSidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (open) UpdateFpsTelemetryUi();
+    }
+
+    private void FpsSidebarClose_Click(object sender, RoutedEventArgs e) => FpsSidebar.Visibility = Visibility.Collapsed;
+
+    private void FpsPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b || !int.TryParse(b.Tag?.ToString(), out int fps)) return;
+        bool prev = _updatingUi;
+        _updatingUi = true;
+        App.Settings.TargetFps = fps;
+        if (fps > 0) FpsTargetSlider.Value = fps;
+        FpsTargetLabel.Text = fps > 0 ? $"{fps} FPS" : "Auto";
+        _updatingUi = prev;
+        App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
+        App.SaveSettings();
+        UpdateFpsTelemetryUi();
+        ShowOsd("\uEC4A", fps > 0 ? $"Target FPS: {fps}" : "Target FPS: Auto");
+    }
+
+    private void FpsTargetSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_updatingUi) return;
+        int fps = (int)Math.Round(e.NewValue);
+        App.Settings.TargetFps = fps;
+        FpsTargetLabel.Text = $"{fps} FPS";
+        App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
+        App.SaveSettings();
+    }
+
+    private void FrameGenToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        App.Settings.FrameGenEnabled = FrameGenToggle.IsOn;
+        if (App.Settings.FrameGenEnabled && App.Settings.TargetFps == 0)
+        {
+            App.Settings.TargetFps = 60;
+            bool prev = _updatingUi;
+            _updatingUi = true;
+            FpsTargetSlider.Value = 60;
+            FpsTargetLabel.Text = "60 FPS";
+            _updatingUi = prev;
+        }
+        App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
+        App.SaveSettings();
+        UpdateFpsTelemetryUi();
+        ShowOsd("\uEC4A", App.Settings.FrameGenEnabled ? $"Frame Generation On ({App.Settings.TargetFps} FPS)" : "Frame Generation Off");
+    }
+
+    private void FrameGenModeCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingUi || FrameGenModeCombo.SelectedItem is not ComboBoxItem ci) return;
+        App.Settings.FrameGenMode = ci.Tag?.ToString() ?? "MotionAdaptive";
+        App.Player.SetFrameGeneration(App.Settings.FrameGenEnabled, App.Settings.TargetFps, App.Settings.FrameGenMode);
+        App.SaveSettings();
+        UpdateFpsTelemetryUi();
     }
 
     private void SaveResumeNow()
@@ -3158,8 +3306,17 @@ public sealed partial class MainWindow : Window
 
     private void Fullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
     private void MiniPlayer_Click(object sender, RoutedEventArgs e) => ToggleMiniPlayer();
-    private void VideoCanvas_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e) => ToggleFullscreen();
-    private void VideoCanvas_Tapped(object sender, TappedRoutedEventArgs e) => PlayPause_Click(sender, e);
+    private void VideoCanvas_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        _videoTapTimer.Stop();
+        ToggleFullscreen();
+    }
+
+    private void VideoCanvas_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        _videoTapTimer.Stop();
+        _videoTapTimer.Start();
+    }
 
     private void LoadSub_Click(object sender, RoutedEventArgs e)
     {
@@ -3660,6 +3817,7 @@ public sealed partial class MainWindow : Window
         App.Settings.AutoHideMusic = AutoHideMusicToggle.IsOn;
         App.Settings.AutoHideVideo = AutoHideVideoToggle.IsOn;
         App.Settings.AutoHideImage = AutoHideImageToggle.IsOn;
+        App.Settings.HoverShowBottomBar = HoverShowBottomBarToggle.IsOn;
         App.Settings.HideContinue = HideContinueToggle.IsOn;
         App.Settings.HideRecentAdded = HideRecentAddedToggle.IsOn;
         App.Settings.HideMostPlayed = HideMostPlayedToggle.IsOn;

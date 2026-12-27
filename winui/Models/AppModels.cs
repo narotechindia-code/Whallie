@@ -527,6 +527,10 @@ public sealed class AppSettings
     public bool AutoHideMusic { get; set; }
     public bool AutoHideVideo { get; set; }
     public bool AutoHideImage { get; set; }
+    public bool HoverShowBottomBar { get; set; } = true;
+    public int TargetFps { get; set; } = 0; // 0 = Auto (Source FPS), or 24..144
+    public bool FrameGenEnabled { get; set; } = false;
+    public string FrameGenMode { get; set; } = "MotionAdaptive"; // Smooth | MotionAdaptive
     public bool HideContinue { get; set; }
     public bool HideRecentAdded { get; set; }
     public bool HideMostPlayed { get; set; }

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Whallie.Models;
 
@@ -7,14 +9,37 @@ namespace Whallie.Services;
 
 public sealed class MpvPlayerService : IDisposable
 {
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint uPeriod);
+
     private readonly ConcurrentQueue<Action<MpvNative>> _cmds = new();
     private readonly AppPaths _paths;
     private readonly Thread _thread;
     private volatile bool _running = true;
     private int _renderW = 1280;
     private int _renderH = 720;
-    private byte[] _frameBuf = new byte[1280 * 720 * 4];
-    private byte[] _backBuf = new byte[1280 * 720 * 4];
+    private byte[] _prevBuf = new byte[1280 * 720 * 4];
+    private byte[] _currBuf = new byte[1280 * 720 * 4];
+    private byte[] _interpBuf = new byte[1280 * 720 * 4];
+    private byte[] _scratchBuf = new byte[1280 * 720 * 4];
+    private bool _hasPrevFrame;
+    private bool _hasCurrFrame;
+    private long _currFrameStamp;
+    private double _smoothedIntervalSecs = 1.0 / 30.0;
+    private long _lastOutputStamp;
+    private int _renderedFramesWin;
+    private int _generatedFramesWin;
+    private long _fpsWinStartStamp = Stopwatch.GetTimestamp();
+
+    // Real-time Frame Generation & Ambient toggles
+    private volatile bool _frameGenEnabled;
+    private volatile int _targetFps; // 0 = Auto
+    private volatile string _frameGenMode = "MotionAdaptive"; // Smooth | MotionAdaptive
+    private volatile bool _ambientVisualActive;
+
     public const int AmbientW = 48;
     public const int AmbientH = 27;
     private readonly byte[] _ambientTmp = new byte[AmbientW * AmbientH * 4];
@@ -51,6 +76,11 @@ public sealed class MpvPlayerService : IDisposable
     public string AudioCodec { get; private set; } = "";
     public int VideoWidth { get; private set; }
     public int VideoHeight { get; private set; }
+    public double SourceFps { get; private set; }
+    public double RenderedFps { get; private set; }
+    public double GeneratedFps { get; private set; }
+    public double OutputFps { get; private set; }
+    public long DroppedFrames { get; private set; }
     public List<TrackInfo> AudioTracks { get; private set; } = [];
     public List<TrackInfo> SubTracks { get; private set; } = [];
     public List<(string Name, string Description)> OutputDevices { get; private set; } = [];
@@ -63,9 +93,21 @@ public sealed class MpvPlayerService : IDisposable
     public MpvPlayerService(AppPaths paths, AppSettings settings)
     {
         _paths = paths;
-        _thread = new Thread(() => RunLoop(settings)) { IsBackground = true, Name = "whallie-mpv" };
+        _frameGenEnabled = settings.FrameGenEnabled;
+        _targetFps = settings.TargetFps;
+        _frameGenMode = settings.FrameGenMode;
+        _thread = new Thread(() => RunLoop(settings)) { IsBackground = true, Name = "whallie-mpv", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
+
+    public void SetFrameGeneration(bool enabled, int targetFps, string mode)
+    {
+        _frameGenEnabled = enabled;
+        _targetFps = targetFps <= 0 ? 0 : Math.Clamp(targetFps, 24, 144);
+        _frameGenMode = string.Equals(mode, "Smooth", StringComparison.OrdinalIgnoreCase) ? "Smooth" : "MotionAdaptive";
+    }
+
+    public void SetAmbientVisualActive(bool active) => _ambientVisualActive = active;
 
     private void Enqueue(Action<MpvNative> a) => _cmds.Enqueue(a);
 
@@ -92,6 +134,13 @@ public sealed class MpvPlayerService : IDisposable
             PositionSecs = Math.Max(0, startPos);
             DurationSecs = 0;
             LastError = "";
+            _hasPrevFrame = false;
+            _hasCurrFrame = false;
+            SourceFps = 0;
+            RenderedFps = 0;
+            GeneratedFps = 0;
+            OutputFps = 0;
+            DroppedFrames = 0;
             lock (_frameLock) { _latestFrame = null; _hasNewFrame = false; }
 
             mpv.SetProperty("start", startPos > 1.0 ? startPos.ToString("F2", CultureInfo.InvariantCulture) : "none");
@@ -166,6 +215,8 @@ public sealed class MpvPlayerService : IDisposable
             EofReached = false;
             m.Command("stop");
             HasFile = false; IsPlaying = false; IsPaused = false; PositionSecs = 0; DurationSecs = 0;
+            _hasPrevFrame = false; _hasCurrFrame = false;
+            SourceFps = 0; RenderedFps = 0; GeneratedFps = 0; OutputFps = 0; DroppedFrames = 0;
             lock (_frameLock) { _latestFrame = null; _hasNewFrame = false; }
             StateChanged?.Invoke();
         });
@@ -416,6 +467,100 @@ public sealed class MpvPlayerService : IDisposable
         }
     }
 
+    private void EnsureFrameBuffers(int need)
+    {
+        if (_prevBuf.Length < need) { _prevBuf = new byte[need]; _hasPrevFrame = false; }
+        if (_currBuf.Length < need) { _currBuf = new byte[need]; _hasCurrFrame = false; }
+        if (_interpBuf.Length < need) _interpBuf = new byte[need];
+        if (_scratchBuf.Length < need) _scratchBuf = new byte[need];
+    }
+
+    private static unsafe void SetOpaqueAlpha64(byte[] buf, int byteLen)
+    {
+        fixed (byte* p = buf)
+        {
+            ulong* p64 = (ulong*)p;
+            int count = byteLen >> 3;
+            for (int i = 0; i < count; i++)
+                p64[i] |= 0xFF000000FF000000UL;
+            if ((byteLen & 4) != 0)
+            {
+                uint* p32 = (uint*)(p + (count << 3));
+                *p32 |= 0xFF000000u;
+            }
+        }
+    }
+
+    private void InterpolateFrames(byte[] prev, byte[] curr, byte[] dst, int w, int h, float t, bool adaptive)
+    {
+        int w2 = Math.Clamp((int)(t * 256f), 0, 256);
+        int w1 = 256 - w2;
+        int stride = w * 4;
+
+        Parallel.For(0, h, y =>
+        {
+            int rowStart = y * stride;
+            int rowEnd = rowStart + stride;
+            if (!adaptive)
+            {
+                for (int i = rowStart; i < rowEnd; i += 4)
+                {
+                    dst[i + 0] = (byte)((prev[i + 0] * w1 + curr[i + 0] * w2) >> 8);
+                    dst[i + 1] = (byte)((prev[i + 1] * w1 + curr[i + 1] * w2) >> 8);
+                    dst[i + 2] = (byte)((prev[i + 2] * w1 + curr[i + 2] * w2) >> 8);
+                    dst[i + 3] = 255;
+                }
+            }
+            else
+            {
+                for (int i = rowStart; i < rowEnd; i += 4)
+                {
+                    int b0 = prev[i + 0], g0 = prev[i + 1], r0 = prev[i + 2];
+                    int b1 = curr[i + 0], g1 = curr[i + 1], r1 = curr[i + 2];
+                    int diff = Math.Abs(b1 - b0) + Math.Abs(g1 - g0) + Math.Abs(r1 - r0);
+                    if (diff < 12 || diff > 210)
+                    {
+                        dst[i + 0] = (byte)b1;
+                        dst[i + 1] = (byte)g1;
+                        dst[i + 2] = (byte)r1;
+                    }
+                    else
+                    {
+                        dst[i + 0] = (byte)((b0 * w1 + b1 * w2) >> 8);
+                        dst[i + 1] = (byte)((g0 * w1 + g1 * w2) >> 8);
+                        dst[i + 2] = (byte)((r0 * w1 + r1 * w2) >> 8);
+                    }
+                    dst[i + 3] = 255;
+                }
+            }
+        });
+    }
+
+    private void UpdateFpsCounters(long nowStamp)
+    {
+        double elapsed = (nowStamp - _fpsWinStartStamp) / (double)Stopwatch.Frequency;
+        if (elapsed >= 0.45)
+        {
+            RenderedFps = _renderedFramesWin / elapsed;
+            GeneratedFps = _generatedFramesWin / elapsed;
+            OutputFps = RenderedFps + GeneratedFps;
+            _renderedFramesWin = 0;
+            _generatedFramesWin = 0;
+            _fpsWinStartStamp = nowStamp;
+        }
+    }
+
+    private void PublishFrame(byte[] frame, int w, int h)
+    {
+        lock (_frameLock)
+        {
+            _latestFrame = frame;
+            _latestW = w;
+            _latestH = h;
+            _hasNewFrame = true;
+        }
+    }
+
     public bool CopyFrameTo(Stream destination, int expectedW, int expectedH, out int w, out int h)
     {
         lock (_frameLock)
@@ -462,182 +607,227 @@ public sealed class MpvPlayerService : IDisposable
         }
         catch (Exception ex) { LastError = ex.Message; Notification?.Invoke($"Video engine error: {ex.Message}"); return; }
 
+        timeBeginPeriod(1);
         using (mpv)
         {
-            ReadOutputDevices(mpv);
-            SetVolume(initial.Volume);
-            SetMute(initial.Muted);
-            SetSpeed(initial.Speed);
-            SetAspectRatio(initial.AspectRatio);
-            SetAudioDevice(initial.OutputDevice);
-            ApplyVideoAdjustments(initial.VideoAdjust);
-            ApplySubtitles(initial.Subtitles);
-            ApplyAudioDsp(initial.Equalizer, initial.Ambience);
-
-            var lastPoll = 0L;
-            var lastTrackPoll = 0L;
-
-            while (_running)
+            try
             {
-                while (_cmds.TryDequeue(out var cmd))
-                {
-                    try { cmd(mpv); } catch { }
-                }
+                ReadOutputDevices(mpv);
+                SetVolume(initial.Volume);
+                SetMute(initial.Muted);
+                SetSpeed(initial.Speed);
+                SetAspectRatio(initial.AspectRatio);
+                SetAudioDevice(initial.OutputDevice);
+                ApplyVideoAdjustments(initial.VideoAdjust);
+                ApplySubtitles(initial.Subtitles);
+                ApplyAudioDsp(initial.Equalizer, initial.Ambience);
 
-                // Coalesced live slider scrubbing (1 keyframe seek every ~60ms, zero queue lag!)
-                var nowScrub = Environment.TickCount64;
-                if (HasFile && nowScrub - _lastScrubTick >= 60)
-                {
-                    var bits = Interlocked.Exchange(ref _pendingScrubBits, -1);
-                    if (bits != -1)
-                    {
-                        _lastScrubTick = nowScrub;
-                        double target = BitConverter.Int64BitsToDouble(bits);
-                        EofReached = false;
-                        _eofFiredForCurrent = false;
-                        mpv.Command("seek", target.ToString("F3", CultureInfo.InvariantCulture), "absolute+keyframes");
-                        _forceRender = true;
-                    }
-                }
+                var lastPoll = 0L;
+                var lastTrackPoll = 0L;
+                double freq = Stopwatch.Frequency;
 
-                while (true)
+                while (_running)
                 {
-                    var (eid, err, reason) = mpv.PollEvent();
-                    if (eid == MpvNative.MPV_EVENT_NONE) break;
-                    if (eid == MpvNative.MPV_EVENT_FILE_LOADED)
+                    while (_cmds.TryDequeue(out var cmd))
                     {
-                        _replacingFile = false;
-                        _eofFiredForCurrent = false;
-                        EofReached = false;
-                        _fileLoadedTick = Environment.TickCount64;
-                        HasFile = true;
-                        IsPaused = mpv.GetFlag("pause") ?? false;
-                        IsPlaying = !IsPaused;
-                        var d = mpv.GetDouble("duration") ?? 0;
-                        if (d > 0) DurationSecs = d;
-                        _forceRender = true;
-                        ReadProps(mpv);
-                        StateChanged?.Invoke();
+                        try { cmd(mpv); } catch { }
                     }
-                    else if (eid is MpvNative.MPV_EVENT_VIDEO_RECONFIG or MpvNative.MPV_EVENT_PLAYBACK_RESTART or MpvNative.MPV_EVENT_SEEK)
+
+                    // Coalesced live slider scrubbing (1 keyframe seek every ~55ms, zero queue lag!)
+                    var nowScrub = Environment.TickCount64;
+                    if (HasFile && nowScrub - _lastScrubTick >= 55)
                     {
-                        if (!_replacingFile)
+                        var bits = Interlocked.Exchange(ref _pendingScrubBits, -1);
+                        if (bits != -1)
                         {
+                            _lastScrubTick = nowScrub;
+                            double target = BitConverter.Int64BitsToDouble(bits);
+                            EofReached = false;
+                            _eofFiredForCurrent = false;
+                            _hasPrevFrame = false;
+                            mpv.Command("seek", target.ToString("F3", CultureInfo.InvariantCulture), "absolute+keyframes");
+                            _forceRender = true;
+                        }
+                    }
+
+                    while (true)
+                    {
+                        var (eid, err, reason) = mpv.PollEvent();
+                        if (eid == MpvNative.MPV_EVENT_NONE) break;
+                        if (eid == MpvNative.MPV_EVENT_FILE_LOADED)
+                        {
+                            _replacingFile = false;
+                            _eofFiredForCurrent = false;
+                            EofReached = false;
+                            _hasPrevFrame = false;
+                            _hasCurrFrame = false;
+                            _fileLoadedTick = Environment.TickCount64;
                             HasFile = true;
                             IsPaused = mpv.GetFlag("pause") ?? false;
                             IsPlaying = !IsPaused;
+                            var d = mpv.GetDouble("duration") ?? 0;
+                            if (d > 0) DurationSecs = d;
                             _forceRender = true;
                             ReadProps(mpv);
                             StateChanged?.Invoke();
                         }
-                    }
-                    else if (eid == MpvNative.MPV_EVENT_END_FILE)
-                    {
-                        if (reason == MpvNative.MPV_END_FILE_REASON_EOF && !_replacingFile && _activeEpoch == Volatile.Read(ref _loadEpoch))
+                        else if (eid is MpvNative.MPV_EVENT_VIDEO_RECONFIG or MpvNative.MPV_EVENT_PLAYBACK_RESTART or MpvNative.MPV_EVENT_SEEK)
                         {
+                            if (!_replacingFile)
+                            {
+                                if (eid == MpvNative.MPV_EVENT_SEEK) _hasPrevFrame = false;
+                                HasFile = true;
+                                IsPaused = mpv.GetFlag("pause") ?? false;
+                                IsPlaying = !IsPaused;
+                                _forceRender = true;
+                                ReadProps(mpv);
+                                StateChanged?.Invoke();
+                            }
+                        }
+                        else if (eid == MpvNative.MPV_EVENT_END_FILE)
+                        {
+                            if (reason == MpvNative.MPV_END_FILE_REASON_EOF && !_replacingFile && _activeEpoch == Volatile.Read(ref _loadEpoch))
+                            {
+                                EofReached = true;
+                                IsPlaying = false;
+                                IsPaused = true;
+                                if (DurationSecs > 0) PositionSecs = DurationSecs;
+                                EndOfFile?.Invoke();
+                            }
+                            else if (reason == MpvNative.MPV_END_FILE_REASON_ERROR && !_replacingFile)
+                            {
+                                HasFile = false;
+                                IsPlaying = false;
+                                IsPaused = false;
+                                LastError = $"Playback error ({err})";
+                                Notification?.Invoke(LastError);
+                            }
+                            StateChanged?.Invoke();
+                        }
+                    }
+
+                    // Auto software-decode fallback if video loaded but HW decoder produced no frame within 1s
+                    var now = Environment.TickCount64;
+                    if (HasFile && !_gotFirstFrame && !_hwFallbackTried && VideoWidth > 0 && now - _fileLoadedTick > 1000)
+                    {
+                        _hwFallbackTried = true;
+                        var curHw = mpv.GetString("hwdec-current") ?? "";
+                        if (!string.IsNullOrEmpty(curHw) && curHw != "no")
+                        {
+                            mpv.SetProperty("hwdec", "no");
+                            _forceRender = true;
+                        }
+                    }
+
+                    long nowStamp = Stopwatch.GetTimestamp();
+                    bool producedRealFrame = false;
+                    bool genEnabled = _frameGenEnabled;
+                    int tgtFps = _targetFps > 0 ? _targetFps : (genEnabled ? 60 : 0);
+                    double minOutInterval = tgtFps > 0 ? (1.0 / tgtFps) : 0.0;
+
+                    if (HasFile && (_forceRender || mpv.NeedsRender()))
+                    {
+                        _forceRender = false;
+                        int w = _renderW, h = _renderH;
+                        int need = w * h * 4;
+                        EnsureFrameBuffers(need);
+
+                        // Render directly into _scratchBuf (zero redundant copy from mpv!)
+                        if (mpv.RenderBgra(w, h, _scratchBuf))
+                        {
+                            _gotFirstFrame = true;
+                            SetOpaqueAlpha64(_scratchBuf, need);
+
+                            if (_hasCurrFrame)
+                            {
+                                double dt = (nowStamp - _currFrameStamp) / freq;
+                                if (dt >= 1.0 / 150.0 && dt <= 0.16)
+                                    _smoothedIntervalSecs = _smoothedIntervalSecs * 0.72 + dt * 0.28;
+                                (_prevBuf, _currBuf) = (_currBuf, _prevBuf);
+                                _hasPrevFrame = true;
+                            }
+                            (_currBuf, _scratchBuf) = (_scratchBuf, _currBuf);
+                            _hasCurrFrame = true;
+                            _currFrameStamp = nowStamp;
+                            _lastOutputStamp = nowStamp;
+                            _renderedFramesWin++;
+                            producedRealFrame = true;
+
+                            PublishFrame(_currBuf, w, h);
+
+                            // Only compute ambient glow when Visual Ambience is actually active!
+                            if (_ambientVisualActive && (++_ambientTick % 3) == 0)
+                            {
+                                BuildAmbientGlow(_currBuf, w, h);
+                                lock (_frameLock) { _hasNewAmbient = true; }
+                            }
+                        }
+                    }
+
+                    // Real-time Frame Generation by Temporal Interpolation (between decoded frames!)
+                    if (!producedRealFrame && HasFile && IsPlaying && genEnabled && _hasPrevFrame && _hasCurrFrame && minOutInterval > 0)
+                    {
+                        double sinceOut = (nowStamp - _lastOutputStamp) / freq;
+                        double sinceCurr = (nowStamp - _currFrameStamp) / freq;
+                        if (sinceOut >= minOutInterval * 0.92 && sinceCurr < _smoothedIntervalSecs * 1.15)
+                        {
+                            float t = (float)Math.Clamp(sinceCurr / Math.Max(0.008, _smoothedIntervalSecs), 0.0, 0.96);
+                            int w = _renderW, h = _renderH;
+                            int need = w * h * 4;
+                            if (_prevBuf.Length >= need && _currBuf.Length >= need && _interpBuf.Length >= need)
+                            {
+                                bool adaptive = _frameGenMode != "Smooth";
+                                InterpolateFrames(_prevBuf, _currBuf, _interpBuf, w, h, t, adaptive);
+                                PublishFrame(_interpBuf, w, h);
+                                _lastOutputStamp = nowStamp;
+                                _generatedFramesWin++;
+                            }
+                        }
+                    }
+
+                    UpdateFpsCounters(nowStamp);
+
+                    if (HasFile && now - lastPoll > 60)
+                    {
+                        lastPoll = now;
+                        var d = mpv.GetDouble("duration") ?? 0;
+                        if (d > 0) DurationSecs = d;
+
+                        bool eof = mpv.GetFlag("eof-reached") ?? false;
+                        if (eof && !_eofFiredForCurrent && !_replacingFile && _activeEpoch == Volatile.Read(ref _loadEpoch))
+                        {
+                            _eofFiredForCurrent = true;
                             EofReached = true;
                             IsPlaying = false;
                             IsPaused = true;
                             if (DurationSecs > 0) PositionSecs = DurationSecs;
+                            StateChanged?.Invoke();
                             EndOfFile?.Invoke();
                         }
-                        else if (reason == MpvNative.MPV_END_FILE_REASON_ERROR && !_replacingFile)
+                        else if (!eof)
                         {
-                            HasFile = false;
-                            IsPlaying = false;
-                            IsPaused = false;
-                            LastError = $"Playback error ({err})";
-                            Notification?.Invoke(LastError);
-                        }
-                        StateChanged?.Invoke();
-                    }
-                }
-
-                // Auto software-decode fallback if video loaded but HW decoder produced no frame within 1s
-                var now = Environment.TickCount64;
-                if (HasFile && !_gotFirstFrame && !_hwFallbackTried && VideoWidth > 0 && now - _fileLoadedTick > 1000)
-                {
-                    _hwFallbackTried = true;
-                    var curHw = mpv.GetString("hwdec-current") ?? "";
-                    if (!string.IsNullOrEmpty(curHw) && curHw != "no")
-                    {
-                        mpv.SetProperty("hwdec", "no");
-                        _forceRender = true;
-                    }
-                }
-
-                if (HasFile && (_forceRender || mpv.NeedsRender()))
-                {
-                    _forceRender = false;
-                    int w = _renderW, h = _renderH;
-                    int need = w * h * 4;
-                    if (_frameBuf.Length < need) _frameBuf = new byte[need];
-                    if (mpv.RenderBgra(w, h, _frameBuf))
-                    {
-                        _gotFirstFrame = true;
-                        lock (_frameLock)
-                        {
-                            if (_backBuf.Length < need) _backBuf = new byte[need];
-                            unsafe
-                            {
-                                fixed (byte* src = _frameBuf, dst = _backBuf)
-                                {
-                                    uint* s32 = (uint*)src;
-                                    uint* d32 = (uint*)dst;
-                                    int px = w * h;
-                                    for (int i = 0; i < px; i++) d32[i] = s32[i] | 0xFF000000u;
-                                }
-                            }
-                            _latestFrame = _backBuf;
-                            _latestW = w;
-                            _latestH = h;
-                            _hasNewFrame = true;
-
-                            // Update YouTube-style real-time blurred ambient glow every 2nd frame (~0.06ms CPU!)
-                            if ((++_ambientTick & 1) == 0)
-                            {
-                                BuildAmbientGlow(_backBuf, w, h);
-                                _hasNewAmbient = true;
-                            }
+                            EofReached = false;
+                            if (now > _seekHoldUntilTick)
+                                PositionSecs = mpv.GetDouble("time-pos") ?? PositionSecs;
+                            IsPaused = mpv.GetFlag("pause") ?? false;
+                            IsPlaying = !IsPaused;
+                            StateChanged?.Invoke();
                         }
                     }
-                }
 
-                if (HasFile && now - lastPoll > 60)
-                {
-                    lastPoll = now;
-                    var d = mpv.GetDouble("duration") ?? 0;
-                    if (d > 0) DurationSecs = d;
-
-                    bool eof = mpv.GetFlag("eof-reached") ?? false;
-                    if (eof && !_eofFiredForCurrent && !_replacingFile && _activeEpoch == Volatile.Read(ref _loadEpoch))
+                    if (HasFile && now - lastTrackPoll > 1000)
                     {
-                        _eofFiredForCurrent = true;
-                        EofReached = true;
-                        IsPlaying = false;
-                        IsPaused = true;
-                        if (DurationSecs > 0) PositionSecs = DurationSecs;
-                        StateChanged?.Invoke();
-                        EndOfFile?.Invoke();
+                        lastTrackPoll = now;
+                        ReadProps(mpv);
                     }
-                    else if (!eof)
-                    {
-                        EofReached = false;
-                        if (now > _seekHoldUntilTick)
-                            PositionSecs = mpv.GetDouble("time-pos") ?? PositionSecs;
-                        IsPaused = mpv.GetFlag("pause") ?? false;
-                        IsPlaying = !IsPaused;
-                        StateChanged?.Invoke();
-                    }
-                }
 
-                if (HasFile && now - lastTrackPoll > 2000)
-                {
-                    lastTrackPoll = now;
-                    ReadProps(mpv);
+                    // High-precision 1ms pacing when playing (no 15.6ms Windows sleep quantization!), 12ms idle
+                    Thread.Sleep(HasFile && IsPlaying ? (genEnabled && tgtFps >= 90 ? 1 : 2) : 12);
                 }
-
-                Thread.Sleep(6);
+            }
+            finally
+            {
+                timeEndPeriod(1);
             }
         }
     }
@@ -649,6 +839,10 @@ public sealed class MpvPlayerService : IDisposable
         VideoCodec = mpv.GetString("video-codec") ?? "";
         AudioCodec = mpv.GetString("audio-codec-name") ?? "";
         HwDecActive = mpv.GetString("hwdec-current") ?? "Software";
+        double cfps = mpv.GetDouble("container-fps") ?? 0;
+        double efps = mpv.GetDouble("estimated-vf-fps") ?? 0;
+        SourceFps = cfps > 0.5 ? cfps : efps;
+        DroppedFrames = mpv.GetInt("frame-drop-count") ?? 0;
 
         var aud = new List<TrackInfo>();
         var sub = new List<TrackInfo>();

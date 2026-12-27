@@ -6,7 +6,7 @@
 
 !define APP_NAME "Whallie"
 !define APP_PUBLISHER "NaroTech Studio"
-!define APP_VERSION "26.12.27"
+!define APP_VERSION "26.12.28"
 !define APP_EXE "Whallie.exe"
 !define APP_REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 
