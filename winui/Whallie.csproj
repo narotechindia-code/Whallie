@@ -19,8 +19,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Company>NaroTech Studio</Company>
     <Product>Whallie</Product>
-    <Version>26.12.30</Version>
-    <InformationalVersion>26.12.30E</InformationalVersion>
+    <Version>26.12.32</Version>
+    <InformationalVersion>26.12.32</InformationalVersion>
     <Description>Whallie — Native Windows 11 Music &amp; Video Player by NaroTech Studio</Description>
     <Copyright>Copyright (c) 2026 NaroTech Studio</Copyright>
     <RestoreSources>X:\NaroLibSpace\nuget</RestoreSources>
