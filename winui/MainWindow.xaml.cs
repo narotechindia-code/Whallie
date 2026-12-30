@@ -72,9 +72,17 @@ public sealed partial class MainWindow : Window
     private bool _updatingSelection;
     private bool _dialogOpen;
     private bool _internalDragActive;
+    private bool _suppressNavChange;
     private bool _playerDismissed;
     private long _dismissedAtTick;
     private Microsoft.UI.Xaml.Media.Animation.Storyboard? _barAnimSb;
+    private Microsoft.UI.Xaml.Media.Animation.Storyboard? _fsTopBarSb;
+    private bool _fsTopBarVisible;
+    private bool _fsTopBarHovered;
+    private DispatcherTimer? _fsTopBarHideTimer;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(nint hWnd, int nCmdShow);
     private CancellationTokenSource? _driveProbeCts;
     private DispatcherTimer? _springHoverTimer;
     private Action? _springHoverAction;
@@ -153,6 +161,7 @@ public sealed partial class MainWindow : Window
         HideContinueToggle.IsOn = App.Settings.HideContinue;
         HideRecentAddedToggle.IsOn = App.Settings.HideRecentAdded;
         HideMostPlayedToggle.IsOn = App.Settings.HideMostPlayed;
+        UpdateSidebarLibraryVisibility();
         MenuShuffle.IsChecked = App.Settings.Shuffle;
         MenuMute.IsChecked = App.Settings.Muted;
         MenuRepeat.Text = $"Repeat: {App.Settings.RepeatMode}";
@@ -215,6 +224,14 @@ public sealed partial class MainWindow : Window
             _videoTapTimer.Stop();
             if (_inNowPlayingVideo)
                 SetPlayerDismissed(!_playerDismissed);
+        };
+
+        _fsTopBarHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(240) };
+        _fsTopBarHideTimer.Tick += (_, _) =>
+        {
+            _fsTopBarHideTimer.Stop();
+            if (_isFullscreen && !_fsTopBarHovered)
+                SetFullscreenTopBarVisible(false);
         };
 
         // VSync-locked DWM frame presentation (zero DispatcherTimer 15.6ms judder!)
@@ -1123,6 +1140,116 @@ public sealed partial class MainWindow : Window
             _internalDragActive = false;
         _lastPointerMoveTick = Environment.TickCount64;
         if (_controlsDimmed) SetControlsVisibility(true);
+
+        if (_isFullscreen)
+        {
+            var pt = e.GetCurrentPoint(RootGrid).Position;
+            if (pt.Y <= 22)
+            {
+                _fsTopBarHovered = true;
+                _fsTopBarHideTimer?.Stop();
+                SetFullscreenTopBarVisible(true);
+            }
+            else if (_fsTopBarVisible && pt.Y > 56)
+            {
+                _fsTopBarHovered = false;
+                _fsTopBarHideTimer?.Stop();
+                _fsTopBarHideTimer?.Start();
+            }
+        }
+    }
+
+    private void TopHoverZone_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_isFullscreen) return;
+        _fsTopBarHovered = true;
+        _fsTopBarHideTimer?.Stop();
+        SetFullscreenTopBarVisible(true);
+    }
+
+    private void FullscreenTopBar_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _fsTopBarHovered = true;
+        _fsTopBarHideTimer?.Stop();
+    }
+
+    private void FullscreenTopBar_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _fsTopBarHovered = false;
+        _fsTopBarHideTimer?.Stop();
+        _fsTopBarHideTimer?.Start();
+    }
+
+    private void BtnFsClose_PointerEntered(object sender, PointerRoutedEventArgs e)
+        => BtnFsClose.Background = new SolidColorBrush(ColorHelper.FromArgb(255, 196, 43, 28));
+
+    private void BtnFsClose_PointerExited(object sender, PointerRoutedEventArgs e)
+        => BtnFsClose.Background = new SolidColorBrush(Colors.Transparent);
+
+    private void FsMinimize_Click(object sender, RoutedEventArgs e)
+    {
+        if (_hwnd != 0) ShowWindow(_hwnd, 6 /* SW_MINIMIZE */);
+    }
+
+    private void SetFullscreenTopBarVisible(bool show, bool immediate = false)
+    {
+        if (FullscreenTopBar == null || FsTopBarTransform == null) return;
+        if (_fsTopBarVisible == show && !immediate) return;
+        _fsTopBarVisible = show;
+        _fsTopBarSb?.Stop();
+
+        if (show)
+        {
+            FsTitleLabel.Text = _currentMedia?.DisplayTitle ?? TitleBarLabel.Text;
+            FullscreenTopBar.Visibility = Visibility.Visible;
+            FullscreenTopBar.IsHitTestVisible = true;
+            if (immediate)
+            {
+                FullscreenTopBar.Opacity = 1;
+                FsTopBarTransform.Y = 0;
+                return;
+            }
+            var easeOut = new Microsoft.UI.Xaml.Media.Animation.CubicEase { EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseOut };
+            var sb = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+            var op = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 1.0, Duration = TimeSpan.FromMilliseconds(200), EasingFunction = easeOut };
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(op, FullscreenTopBar);
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(op, "Opacity");
+            var ty = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 0.0, Duration = TimeSpan.FromMilliseconds(220), EasingFunction = easeOut };
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(ty, FsTopBarTransform);
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(ty, "Y");
+            sb.Children.Add(op);
+            sb.Children.Add(ty);
+            _fsTopBarSb = sb;
+            sb.Begin();
+        }
+        else
+        {
+            FullscreenTopBar.IsHitTestVisible = false;
+            if (immediate)
+            {
+                FullscreenTopBar.Opacity = 0;
+                FsTopBarTransform.Y = -46;
+                FullscreenTopBar.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var easeIn = new Microsoft.UI.Xaml.Media.Animation.CubicEase { EasingMode = Microsoft.UI.Xaml.Media.Animation.EasingMode.EaseIn };
+            var sb = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+            var op = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = 0.0, Duration = TimeSpan.FromMilliseconds(190), EasingFunction = easeIn };
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(op, FullscreenTopBar);
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(op, "Opacity");
+            var ty = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { To = -46.0, Duration = TimeSpan.FromMilliseconds(200), EasingFunction = easeIn };
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(ty, FsTopBarTransform);
+            Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(ty, "Y");
+            sb.Children.Add(op);
+            sb.Children.Add(ty);
+            sb.Completed += (_, _) =>
+            {
+                if (!_fsTopBarVisible)
+                    FullscreenTopBar.Visibility = Visibility.Collapsed;
+            };
+            _fsTopBarSb = sb;
+            sb.Begin();
+        }
     }
 
     // ---- Library & Folder-Grouped Windows 11 Explorer ----
@@ -1411,6 +1538,7 @@ public sealed partial class MainWindow : Window
         UpdateSelectionBar();
         ExplorerCountText.Text = _explorerItems.Count == 1 ? "1 item" : $"{_explorerItems.Count} items";
         UpdateExplorerStatusBar(null);
+        UpdateSidebarLibraryVisibility();
         ExplorerEmptyText.Visibility = _explorerItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ExplorerEmptyText.Text = _activeSection switch
         {
@@ -1499,6 +1627,7 @@ public sealed partial class MainWindow : Window
         UpdateSelectionBar();
         ExplorerCountText.Text = _explorerItems.Count == 1 ? "1 item" : $"{_explorerItems.Count} items";
         UpdateExplorerStatusBar(null);
+        UpdateSidebarLibraryVisibility();
         ExplorerEmptyText.Visibility = _explorerItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ExplorerEmptyText.Text = "No subfolders or supported media/documents in this folder.";
     }
@@ -2562,6 +2691,7 @@ public sealed partial class MainWindow : Window
             _activeDriveRoot = tag[6..];
             _activeDrivePath = _activeDriveRoot;
             RefreshDriveExplorer();
+            UpdateSidebarLibraryVisibility();
             return;
         }
 
@@ -2579,23 +2709,103 @@ public sealed partial class MainWindow : Window
 
         switch (_activeSection)
         {
-            case "Music": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavView.MenuItems[1]; RefreshExplorer(); break;
-            case "Video": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavView.MenuItems[2]; RefreshExplorer(); break;
-            case "Images": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavView.MenuItems[3]; RefreshExplorer(); break;
-            case "Documents": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavView.MenuItems[4]; RefreshExplorer(); break;
-            case "Playlists": PlaylistsPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavView.MenuItems[5]; break;
-            case "Favourites": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavView.MenuItems[6]; RefreshExplorer(); break;
+            case "Music": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavMusicItem; RefreshExplorer(); break;
+            case "Video": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavVideoItem; RefreshExplorer(); break;
+            case "Images": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavImagesItem; RefreshExplorer(); break;
+            case "Documents": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavDocsItem; RefreshExplorer(); break;
+            case "Playlists": PlaylistsPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavPlaylistsItem; break;
+            case "Favourites": ExplorerPage.Visibility = Visibility.Visible; NavView.SelectedItem = NavFavItem; RefreshExplorer(); break;
             case "Settings":
                 SettingsPage.Visibility = Visibility.Visible;
                 NavView.SelectedItem = NavView.SettingsItem;
                 DispatcherQueue.TryEnqueue(SyncSettingsCombos);
                 break;
-            default: HomePage.Visibility = Visibility.Visible; NavView.SelectedItem = NavView.MenuItems[0]; break;
+            default: HomePage.Visibility = Visibility.Visible; NavView.SelectedItem = NavHomeItem; break;
+        }
+        UpdateSidebarLibraryVisibility();
+    }
+
+    private void UpdateSidebarLibraryVisibility()
+    {
+        if (NavHideLibraryItem == null || NavHomeItem == null) return;
+        bool inFolder = _activeSection == "Drive"
+            || (_activeSection is "Music" or "Video" or "Images" or "Documents" or "Favourites"
+                && !string.IsNullOrEmpty(_sectionFolder.GetValueOrDefault(_activeSection, "")));
+
+        bool hideLib = App.Settings.HideSidebarLibrary;
+        var libVis = hideLib ? Visibility.Collapsed : Visibility.Visible;
+        NavHomeItem.Visibility = libVis;
+        NavMusicItem.Visibility = libVis;
+        NavVideoItem.Visibility = libVis;
+        NavImagesItem.Visibility = libVis;
+        NavDocsItem.Visibility = libVis;
+        NavPlaylistsItem.Visibility = libVis;
+        NavFavItem.Visibility = libVis;
+
+        // Show toggle inside the sidebar whenever a folder is clicked/open, or while Library is hidden so user can restore it
+        NavHideLibraryItem.Visibility = (inFolder || hideLib) ? Visibility.Visible : Visibility.Collapsed;
+        NavHideLibraryItem.Content = hideLib ? "Show Library" : "Hide Library";
+        NavHideLibraryIcon.Glyph = hideLib ? "\uE890" : "\uED1A";
+        ToolTipService.SetToolTip(NavHideLibraryItem, hideLib ? "Show Library items in sidebar" : "Hide Library items in sidebar");
+    }
+
+    private void OpenFolderInApp(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        {
+            ShowOsd("\uE783", "Folder not found");
+            return;
+        }
+
+        if (_inNowPlayingVideo || _inNowPlayingMusic || _inImageViewer || _inDocViewer) HideAllOverlays();
+
+        var root = Path.GetPathRoot(folderPath);
+        if (string.IsNullOrEmpty(root)) root = folderPath;
+
+        HomePage.Visibility = Visibility.Collapsed;
+        PlaylistsPage.Visibility = Visibility.Collapsed;
+        SettingsPage.Visibility = Visibility.Collapsed;
+        ExplorerPage.Visibility = Visibility.Visible;
+
+        _activeSection = "Drive";
+        _activeDriveRoot = root;
+        _activeDrivePath = folderPath;
+        ExplorerSearchBox.Text = "";
+
+        // Highlight matching Drive item in sidebar without triggering NavigateTo("DRIVE:...") reset to root
+        _suppressNavChange = true;
+        try
+        {
+            var match = NavView.MenuItems
+                .OfType<NavigationViewItem>()
+                .FirstOrDefault(nvi => nvi.Tag is string t && t.Equals($"DRIVE:{root}", StringComparison.OrdinalIgnoreCase));
+            if (match != null) NavView.SelectedItem = match;
+        }
+        finally
+        {
+            _suppressNavChange = false;
+        }
+
+        RefreshDriveExplorer();
+        UpdateSidebarLibraryVisibility();
+    }
+
+    private void NavView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (ReferenceEquals(args.InvokedItemContainer, NavHideLibraryItem))
+        {
+            App.Settings.HideSidebarLibrary = !App.Settings.HideSidebarLibrary;
+            App.SaveSettings();
+            UpdateSidebarLibraryVisibility();
+            ShowOsd(App.Settings.HideSidebarLibrary ? "\uED1A" : "\uE890",
+                    App.Settings.HideSidebarLibrary ? "Library hidden" : "Library shown");
         }
     }
 
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
+        if (_suppressNavChange) return;
+        if (ReferenceEquals(args.SelectedItem, NavHideLibraryItem)) return;
         if (args.IsSettingsSelected) NavigateTo("Settings");
         else if (args.SelectedItem is NavigationViewItem nvi && nvi.Tag is string tag) NavigateTo(tag);
     }
@@ -3467,6 +3677,10 @@ public sealed partial class MainWindow : Window
         _appWin.SetPresenter(_isFullscreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
         BarFullscreenIcon.Glyph = _isFullscreen ? "\uE73F" : "\uE740";
         TitleBarRow.Height = _isFullscreen ? new GridLength(0) : new GridLength(38);
+        TopHoverZone.IsHitTestVisible = _isFullscreen;
+        _fsTopBarHovered = false;
+        _fsTopBarHideTimer?.Stop();
+        SetFullscreenTopBarVisible(false, immediate: true);
         SetControlsVisibility(true);
         if (showOsd)
             ShowOsd(_isFullscreen ? "\uE740" : "\uE73F", _isFullscreen ? "Fullscreen" : "Windowed");
@@ -3609,6 +3823,7 @@ public sealed partial class MainWindow : Window
         if (sender is not FrameworkElement fe || fe.DataContext is not FolderEntry f) return;
         e.Handled = true;
         var fly = new MenuFlyout();
+        fly.Items.Add(MakeMenuItem("Open in Whallie", "\uE8E5", () => OpenFolderInApp(f.Path)));
         fly.Items.Add(MakeMenuItem("Open in File Explorer", "\uE8B7", () => RevealInExplorer(f.Path)));
         fly.Items.Add(MakeMenuItem("Rescan library", "\uE72C", () => App.Scanner.StartScan()));
         fly.Items.Add(new MenuFlyoutSeparator());
@@ -3697,7 +3912,10 @@ public sealed partial class MainWindow : Window
     }
 
     private void MediaItem_Click(object sender, ItemClickEventArgs e) { if (e.ClickedItem is MediaItem m) OpenItem(m); }
-    private void FolderItem_Click(object sender, ItemClickEventArgs e) { if (e.ClickedItem is FolderEntry f && Directory.Exists(f.Path)) RevealInExplorer(f.Path); }
+    private void FolderItem_Click(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is FolderEntry f) OpenFolderInApp(f.Path);
+    }
     private void RefreshLibrary_Click(object sender, RoutedEventArgs e) { App.Scanner.StartScan(); ShowOsd("\uE72C", "Scanning library..."); }
     private void PruneMissing_Click(object sender, RoutedEventArgs e) { var n = App.Db.PruneMissing(); ReloadLibrary(); ShowOsd("\uE74D", $"Removed {n} missing entries"); }
     private void Exit_Click(object sender, RoutedEventArgs e) => Close();

@@ -539,6 +539,7 @@ public sealed class AppSettings
     public bool HideContinue { get; set; }
     public bool HideRecentAdded { get; set; }
     public bool HideMostPlayed { get; set; }
+    public bool HideSidebarLibrary { get; set; }
     public string SortBy { get; set; } = "DateAdded";
     public string MusicView { get; set; } = "List";
     public string VideoView { get; set; } = "Grid";

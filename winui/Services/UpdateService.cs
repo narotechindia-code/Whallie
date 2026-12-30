@@ -19,7 +19,7 @@ public sealed record ReleaseInfo(
 
 public static class UpdateService
 {
-    public const string CurrentVersion = "26.12.31";
+    public const string CurrentVersion = "26.12.30E";
     public const string RepoOwner = "narotechindia-code";
     public const string RepoName = "Whallie";
     public const string LatestApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
@@ -103,29 +103,47 @@ public static class UpdateService
 
     public static int CompareVersions(string a, string b)
     {
-        static int[] Parse(string v)
+        static (int[] Nums, string Suffix) Parse(string v)
         {
             var cleaned = v.Trim().TrimStart('v', 'V');
             var parts = cleaned.Split(['.', '+', '-'], StringSplitOptions.RemoveEmptyEntries);
             var nums = new List<int>(parts.Length);
+            var suffix = "";
             foreach (var p in parts)
             {
-                if (int.TryParse(p, out var n)) nums.Add(n);
-                else break;
+                if (int.TryParse(p, out var n))
+                {
+                    nums.Add(n);
+                }
+                else
+                {
+                    int split = 0;
+                    while (split < p.Length && char.IsDigit(p[split])) split++;
+                    if (split > 0 && int.TryParse(p[..split], out var lead))
+                    {
+                        nums.Add(lead);
+                        suffix = p[split..].ToUpperInvariant();
+                    }
+                    else
+                    {
+                        suffix = p.ToUpperInvariant();
+                    }
+                    break;
+                }
             }
-            return nums.Count == 0 ? [0] : [.. nums];
+            return (nums.Count == 0 ? [0] : [.. nums], suffix);
         }
 
         var pa = Parse(a);
         var pb = Parse(b);
-        int max = Math.Max(pa.Length, pb.Length);
+        int max = Math.Max(pa.Nums.Length, pb.Nums.Length);
         for (int i = 0; i < max; i++)
         {
-            int va = i < pa.Length ? pa[i] : 0;
-            int vb = i < pb.Length ? pb[i] : 0;
+            int va = i < pa.Nums.Length ? pa.Nums[i] : 0;
+            int vb = i < pb.Nums.Length ? pb.Nums[i] : 0;
             if (va != vb) return va.CompareTo(vb);
         }
-        return 0;
+        return string.Compare(pa.Suffix, pb.Suffix, StringComparison.OrdinalIgnoreCase);
     }
 
     public static async Task<string> DownloadAssetAsync(
