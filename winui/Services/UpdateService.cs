@@ -19,7 +19,7 @@ public sealed record ReleaseInfo(
 
 public static class UpdateService
 {
-    public const string CurrentVersion = "26.12.32";
+    public const string CurrentVersion = "27.01.02";
     public const string RepoOwner = "narotechindia-code";
     public const string RepoName = "Whallie";
     public const string LatestApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";

@@ -947,12 +947,22 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="App theme" FontSize="14" FontWeight="Medium" />
-                                    <TextBlock Text="Choose System, Dark, Light, or a saved custom theme" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock Text="Choose System, Dark, Light, or one of 10 curated static themes" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
-                                <ComboBox x:Name="ThemeCombo" Grid.Column="1" Width="170" VerticalAlignment="Center" SelectionChanged="ThemeCombo_Changed">
+                                <ComboBox x:Name="ThemeCombo" Grid.Column="1" Width="190" VerticalAlignment="Center" SelectionChanged="ThemeCombo_Changed">
                                     <ComboBoxItem Content="System" Tag="System" />
                                     <ComboBoxItem Content="Dark" Tag="Dark" />
                                     <ComboBoxItem Content="Light" Tag="Light" />
+                                    <ComboBoxItem Content="Dracula Dark" Tag="Dracula Dark" />
+                                    <ComboBoxItem Content="GitHub Dark" Tag="GitHub Dark" />
+                                    <ComboBoxItem Content="Grey Dark" Tag="Grey Dark" />
+                                    <ComboBoxItem Content="Jet Dark" Tag="Jet Dark" />
+                                    <ComboBoxItem Content="Pure Dark" Tag="Pure Dark" />
+                                    <ComboBoxItem Content="Wild White" Tag="Wild White" />
+                                    <ComboBoxItem Content="Winter White" Tag="Winter White" />
+                                    <ComboBoxItem Content="Pure White" Tag="Pure White" />
+                                    <ComboBoxItem Content="Snow White" Tag="Snow White" />
+                                    <ComboBoxItem Content="Warm White" Tag="Warm White" />
                                 </ComboBox>
                             </Grid>
                         </Border>
@@ -1004,10 +1014,27 @@
                                     <TextBlock Text="Default launch mode" FontSize="14" FontWeight="Medium" />
                                     <TextBlock Text="Choose how Whallie opens when launched" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
-                                <ComboBox x:Name="LaunchModeCombo" Grid.Column="1" Width="170" VerticalAlignment="Center" SelectionChanged="LaunchModeCombo_Changed">
+                                <ComboBox x:Name="LaunchModeCombo" Grid.Column="1" Width="190" VerticalAlignment="Center" SelectionChanged="LaunchModeCombo_Changed">
                                     <ComboBoxItem Content="Windowed" Tag="Windowed" />
                                     <ComboBoxItem Content="Maximized" Tag="Maximized" />
                                     <ComboBoxItem Content="Fullscreen" Tag="Fullscreen" />
+                                </ComboBox>
+                            </Grid>
+                        </Border>
+
+                        <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" Padding="20,16">
+                            <Grid ColumnSpacing="20">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
+                                    <TextBlock Text="Default video launch mode" FontSize="14" FontWeight="Medium" />
+                                    <TextBlock Text="Choose how videos open when clicked from File Explorer or launched" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                                <ComboBox x:Name="VideoLaunchModeCombo" Grid.Column="1" Width="190" VerticalAlignment="Center" SelectionChanged="VideoLaunchModeCombo_Changed">
+                                    <ComboBoxItem Content="Same as App" Tag="SameAsApp" />
+                                    <ComboBoxItem Content="Windowed" Tag="Windowed" />
+                                    <ComboBoxItem Content="Maximized" Tag="Maximized" />
+                                    <ComboBoxItem Content="Fullscreen" Tag="Fullscreen" />
+                                    <ComboBoxItem Content="Mini Player" Tag="MiniPlayer" />
                                 </ComboBox>
                             </Grid>
                         </Border>
@@ -1133,7 +1160,7 @@
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="2">
                                     <TextBlock Text="Whallie — NaroTech Studio" FontSize="14" FontWeight="Medium" />
-                                    <TextBlock x:Name="AboutSubtitle" Text="Version 26.12.32 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <TextBlock x:Name="AboutSubtitle" Text="Version 27.01.02 · Native Windows 11 Media Player" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <Button Content="Check for Updates" Click="CheckUpdates_Click" />

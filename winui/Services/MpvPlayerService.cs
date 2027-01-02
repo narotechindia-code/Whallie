@@ -53,6 +53,11 @@ public sealed class MpvPlayerService : IDisposable
 
     public void AttachGpuPresenter(D3D11FsrPresenter? presenter) => _gpuPresenter = presenter;
 
+    private bool _lastNotifiedPlaying;
+    private bool _lastNotifiedPaused;
+    private double _lastNotifiedPos = -1;
+    private double _lastNotifiedDur = -1;
+    private long _lastNotifiedTick;
     public void SetFsrConfig(bool enabled, int targetHeight, double sharpness01)
     {
         _fsrEnabled = enabled;
@@ -63,7 +68,7 @@ public sealed class MpvPlayerService : IDisposable
         if (gpu?.IsInitialized == true && HasFile)
         {
             double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
-            gpu.RenderAndPresent(1f, 0, enabled, targetHeight, _fsrSharpness, false, 0, aspect);
+            gpu.RePresentLast(enabled, targetHeight, _fsrSharpness, _flipH, _rotDeg, aspect);
         }
     }
 
@@ -296,10 +301,30 @@ public sealed class MpvPlayerService : IDisposable
     public void SetVolume(double vol01) => Enqueue(m => m.SetPropertyDouble("volume", Math.Clamp(vol01, 0, 1.5) * 100.0));
     public void SetMute(bool muted) => Enqueue(m => m.SetPropertyFlag("mute", muted));
     public void SetSpeed(double spd) => Enqueue(m => m.SetPropertyDouble("speed", Math.Clamp(spd, 0.25, 4.0)));
-    public void SetRotation(int deg) { _rotDeg = ((deg % 360) + 360) % 360; Enqueue(m => { m.SetPropertyInt("video-rotate", _rotDeg); _forceRender = true; }); }
+    public void SetRotation(int deg)
+    {
+        _rotDeg = ((deg % 360) + 360) % 360;
+        var gpu = _gpuPresenter;
+        if (gpu?.IsInitialized == true && HasFile)
+        {
+            double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
+            gpu.RePresentLast(_fsrEnabled, _fsrTargetHeight, _fsrSharpness, _flipH, _rotDeg, aspect);
+        }
+        Enqueue(m => { m.SetPropertyInt("video-rotate", _rotDeg); _forceRender = true; });
+    }
     public void SetAspectRatio(string val) => Enqueue(m => { m.SetProperty("video-aspect-override", val); _forceRender = true; });
     public void SetZoom(double zoom) => Enqueue(m => { m.SetPropertyDouble("video-zoom", Math.Log2(Math.Clamp(zoom, 0.25, 4.0))); _forceRender = true; });
-    public void SetFlip(bool hflip) { _flipH = hflip; Enqueue(m => { m.SetProperty("vf", hflip ? "hflip" : ""); _forceRender = true; }); }
+    public void SetFlip(bool hflip)
+    {
+        _flipH = hflip;
+        var gpu = _gpuPresenter;
+        if (gpu?.IsInitialized == true && HasFile)
+        {
+            double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
+            gpu.RePresentLast(_fsrEnabled, _fsrTargetHeight, _fsrSharpness, _flipH, _rotDeg, aspect);
+        }
+        Enqueue(m => { m.SetProperty("vf", hflip ? "hflip" : ""); _forceRender = true; });
+    }
     public void SetHwAccel(string mode) => Enqueue(m => m.SetProperty("hwdec", mode));
     public void SetAudioDevice(string name) => Enqueue(m => m.SetProperty("audio-device", string.IsNullOrWhiteSpace(name) ? "auto" : name));
     public void SetAudioTrack(long id) => Enqueue(m => m.SetProperty("aid", id.ToString()));
@@ -813,7 +838,7 @@ public sealed class MpvPlayerService : IDisposable
                             {
                                 gpuActive!.UploadDecodedFrame(_currBuf, w, h);
                                 double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
-                                gpuActive.RenderAndPresent(1f, 0, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, false, 0, aspect);
+                                gpuActive.RenderAndPresent(1f, 0, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, _flipH, _rotDeg, aspect);
                             }
                             else
                             {
@@ -843,7 +868,7 @@ public sealed class MpvPlayerService : IDisposable
                             {
                                 int mode = _frameGenMode == "Smooth" ? 1 : 2;
                                 double aspect = VideoWidth > 0 && VideoHeight > 0 ? (double)VideoWidth / VideoHeight : 0;
-                                if (gpuFg.RenderAndPresent(t, mode, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, false, 0, aspect))
+                                if (gpuFg.RenderAndPresent(t, mode, _fsrEnabled, _fsrTargetHeight, _fsrSharpness, _flipH, _rotDeg, aspect))
                                 {
                                     _lastOutputStamp = nowStamp;
                                     _generatedFramesWin++;
@@ -867,7 +892,7 @@ public sealed class MpvPlayerService : IDisposable
 
                     UpdateFpsCounters(nowStamp);
 
-                    if (HasFile && now - lastPoll > 60)
+                    if (HasFile && now - lastPoll > 100)
                     {
                         lastPoll = now;
                         var d = mpv.GetDouble("duration") ?? 0;
@@ -881,6 +906,11 @@ public sealed class MpvPlayerService : IDisposable
                             IsPlaying = false;
                             IsPaused = true;
                             if (DurationSecs > 0) PositionSecs = DurationSecs;
+                            _lastNotifiedPlaying = false;
+                            _lastNotifiedPaused = true;
+                            _lastNotifiedPos = PositionSecs;
+                            _lastNotifiedDur = DurationSecs;
+                            _lastNotifiedTick = now;
                             StateChanged?.Invoke();
                             EndOfFile?.Invoke();
                         }
@@ -891,7 +921,22 @@ public sealed class MpvPlayerService : IDisposable
                                 PositionSecs = mpv.GetDouble("time-pos") ?? PositionSecs;
                             IsPaused = mpv.GetFlag("pause") ?? false;
                             IsPlaying = !IsPaused;
-                            StateChanged?.Invoke();
+
+                            // Only push UI updates when state or time meaningfully changed (stops UI flicker/churn!)
+                            bool changed = IsPlaying != _lastNotifiedPlaying ||
+                                           IsPaused != _lastNotifiedPaused ||
+                                           Math.Abs(DurationSecs - _lastNotifiedDur) >= 0.25 ||
+                                           Math.Abs(PositionSecs - _lastNotifiedPos) >= 0.15 ||
+                                           (IsPlaying && now - _lastNotifiedTick >= 400);
+                            if (changed)
+                            {
+                                _lastNotifiedPlaying = IsPlaying;
+                                _lastNotifiedPaused = IsPaused;
+                                _lastNotifiedPos = PositionSecs;
+                                _lastNotifiedDur = DurationSecs;
+                                _lastNotifiedTick = now;
+                                StateChanged?.Invoke();
+                            }
                         }
                     }
 

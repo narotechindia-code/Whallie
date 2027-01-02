@@ -96,6 +96,19 @@ public sealed partial class MainWindow : Window
     private DispatcherTimer _frameTimer;
     private DispatcherTimer _osdTimer;
     private DispatcherTimer _videoTapTimer;
+    private DispatcherTimer _libReloadTimer;
+    private DispatcherTimer _thumbPatchTimer;
+    private bool _pendingFullReload;
+    private string _lastUiPosText = "";
+    private string _lastUiDurText = "";
+    private string _lastUiTitle = "";
+    private bool _lastUiPlaying;
+    private bool _lastUiShuffle;
+    private bool _lastUiMuted;
+    private string _lastUiRepeat = "";
+    private string _appliedThemeKey = "";
+    private Microsoft.UI.Xaml.Media.MicaBackdrop? _micaBackdrop;
+    private bool _hasActiveVideoOverlayMode;
     private int _presentedFramesWin;
     private long _presentedWinStart = Stopwatch.GetTimestamp();
     private double _presentedFps;
@@ -168,15 +181,21 @@ public sealed partial class MainWindow : Window
         SelectComboByTag(ThemeCombo, App.Settings.ThemeMode);
         SelectComboByTag(HwDecCombo, App.Settings.HwAccel);
         SelectComboByTag(LaunchModeCombo, App.Settings.LaunchMode);
+        SelectComboByTag(VideoLaunchModeCombo, App.Settings.VideoLaunchMode);
         PopulateFontsAndThemes();
         AccentHexBox.Text = App.Settings.AccentHex;
         AboutSubtitle.Text = $"Version {UpdateService.CurrentVersion} · {(App.Paths.IsPortable ? "Portable Edition" : "Installed Edition")} · libmpv API {App.Player.ApiVersion}";
         _updatingUi = false;
-        ApplyAccentColor(App.Settings.AccentHex);
         if (!string.IsNullOrEmpty(App.Settings.ActiveCustomTheme))
         {
             var ct = App.Settings.CustomThemes.FirstOrDefault(t => t.Name == App.Settings.ActiveCustomTheme);
             if (ct != null) ApplyCustomTheme(ct);
+        }
+        else if (ThemeCatalog.Find(App.Settings.ThemeMode) == null)
+        {
+            ApplyAccentColor(App.Settings.AccentHex);
+            if (!App.Settings.FontFamilyName.Equals("Poppins", StringComparison.OrdinalIgnoreCase))
+                ApplyFontFamily(App.Settings.FontFamilyName);
         }
         else if (!App.Settings.FontFamilyName.Equals("Poppins", StringComparison.OrdinalIgnoreCase))
         {
@@ -186,33 +205,80 @@ public sealed partial class MainWindow : Window
         UpdateVolumeIcons();
         UpdateAmbienceVisuals();
 
-        // Apply default launch mode (Windowed / Maximized / Fullscreen)
-        if (App.Settings.LaunchMode == "Maximized")
+        // Check for CLI media arg (e.g., video clicked in File Explorer) before deciding window launch mode
+        var args = Environment.GetCommandLineArgs();
+        var fileArg = args.Skip(1).FirstOrDefault(a => !a.StartsWith('-') && MediaFormats.Classify(a) != null && File.Exists(a));
+        bool isVideoArg = fileArg != null && MediaFormats.Classify(fileArg) == "video";
+
+        // Apply launch mode once (zero maximize->unmaximize flicker!)
+        if (isVideoArg && !string.Equals(App.Settings.VideoLaunchMode, "SameAsApp", StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyVideoLaunchMode(fromExternalLaunch: true);
+        }
+        else if (App.Settings.LaunchMode == "Maximized")
+        {
             (_appWin.Presenter as OverlappedPresenter)?.Maximize();
+        }
         else if (App.Settings.LaunchMode == "Fullscreen")
+        {
             ToggleFullscreen(false);
+        }
 
         // Default view
-        var args = Environment.GetCommandLineArgs();
         string initialView = "Home";
         for (int i = 0; i < args.Length - 1; i++)
             if (args[i].Equals("--test-view", StringComparison.OrdinalIgnoreCase)) initialView = args[i + 1];
         NavigateTo(initialView);
 
-        // Background services
+        // Background services (debounced so scanning/thumbnails NEVER blink the UI!)
+        _libReloadTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+        _libReloadTimer.Tick += (_, _) =>
+        {
+            _libReloadTimer.Stop();
+            if (_pendingFullReload)
+            {
+                _pendingFullReload = false;
+                ReloadLibrary();
+            }
+        };
+        _thumbPatchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+        _thumbPatchTimer.Tick += (_, _) =>
+        {
+            _thumbPatchTimer.Stop();
+            PatchThumbnailsInPlace();
+        };
+
         App.Player.StateChanged += () => DispatcherQueue.TryEnqueue(SyncPlayerUi);
         App.Player.EndOfFile += () => DispatcherQueue.TryEnqueue(HandleEndOfFile);
         App.Player.Notification += msg => DispatcherQueue.TryEnqueue(() => ShowOsd("\uE946", msg));
-        App.Scanner.ThumbnailReady += () => DispatcherQueue.TryEnqueue(ReloadLibrary);
+        App.Scanner.ThumbnailReady += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_thumbPatchTimer.IsEnabled) _thumbPatchTimer.Start();
+        });
         App.Scanner.Progress += _ => DispatcherQueue.TryEnqueue(() =>
         {
             var now = Environment.TickCount64;
-            if (now - _lastProgressReload > 500) { _lastProgressReload = now; ReloadLibrary(); }
+            if (now - _lastProgressReload > 1200)
+            {
+                _lastProgressReload = now;
+                _pendingFullReload = true;
+                if (!_libReloadTimer.IsEnabled) _libReloadTimer.Start();
+            }
         });
         App.Scanner.Finished += added => DispatcherQueue.TryEnqueue(() =>
         {
-            ReloadLibrary();
-            if (added > 0) ShowOsd("\uE73E", $"Indexed {added} new item(s)");
+            _libReloadTimer.Stop();
+            _thumbPatchTimer.Stop();
+            _pendingFullReload = false;
+            if (added > 0)
+            {
+                ReloadLibrary();
+                ShowOsd("\uE73E", $"Indexed {added} new item(s)");
+            }
+            else
+            {
+                PatchThumbnailsInPlace();
+            }
         });
 
         _osdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
@@ -301,13 +367,15 @@ public sealed partial class MainWindow : Window
         }
 
         // Handle double-clicked media/image/doc CLI arg
-        var fileArg = args.Skip(1).FirstOrDefault(a => !a.StartsWith('-') && MediaFormats.Classify(a) != null && File.Exists(a));
-        if (fileArg != null) OpenFilePath(fileArg);
+        if (fileArg != null) OpenFilePath(fileArg, fromExternalLaunch: true);
 
         Closed += (_, _) =>
         {
             Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= OnCompositionRendering;
             _videoTapTimer.Stop();
+            _libReloadTimer.Stop();
+            _thumbPatchTimer.Stop();
+            _frameTimer.Stop();
             SaveResumeNow();
             App.SaveSettings();
             App.Scanner.Cancel();
@@ -331,14 +399,202 @@ public sealed partial class MainWindow : Window
 
     private void ApplyTheme(string mode)
     {
-        RootGrid.RequestedTheme = mode switch
+        var palette = ThemeCatalog.Find(mode);
+        if (palette != null)
+        {
+            ApplyStaticPalette(palette.Name, palette.BaseMode, palette.BackgroundHex, palette.SurfaceHex,
+                palette.CardHex, palette.ElevatedHex, palette.BorderHex, palette.AccentHex,
+                palette.TextHex, palette.SecondaryTextHex, palette.TertiaryTextHex);
+            return;
+        }
+
+        // Standard System / Dark / Light mode
+        if (_micaBackdrop == null) _micaBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.Base };
+        if (SystemBackdrop == null) SystemBackdrop = _micaBackdrop;
+
+        var targetTheme = mode switch
         {
             "Light" => ElementTheme.Light,
             "Dark" => ElementTheme.Dark,
             _ => ElementTheme.Default
         };
+
+        if (_appliedThemeKey != mode)
+        {
+            _appliedThemeKey = mode;
+            ClearPaletteOverrides();
+        }
+        if (RootGrid.RequestedTheme != targetTheme)
+            RootGrid.RequestedTheme = targetTheme;
+
         UpdateTitleBarColors();
         UpdateShuffleRepeatVisuals();
+    }
+
+    private readonly Dictionary<string, SolidColorBrush> _ownedThemeBrushes = new();
+
+    private void SetBrushResource(string key, Windows.UI.Color color)
+    {
+        if (_ownedThemeBrushes.TryGetValue(key, out var owned))
+        {
+            if (owned.Color != color) owned.Color = color;
+            RootGrid.Resources[key] = owned;
+            Application.Current.Resources[key] = owned;
+            return;
+        }
+        var fresh = new SolidColorBrush(color);
+        _ownedThemeBrushes[key] = fresh;
+        RootGrid.Resources[key] = fresh;
+        Application.Current.Resources[key] = fresh;
+    }
+
+    private static readonly string[] ThemeBrushKeys =
+    [
+        "CardBackgroundFillColorDefaultBrush",
+        "CardBackgroundFillColorSecondaryBrush",
+        "CardStrokeColorDefaultBrush",
+        "LayerFillColorDefaultBrush",
+        "SolidBackgroundFillColorBaseBrush",
+        "SolidBackgroundFillColorSecondaryBrush",
+        "SolidBackgroundFillColorTertiaryBrush",
+        "SubtleFillColorSecondaryBrush",
+        "SubtleFillColorTertiaryBrush",
+        "DividerStrokeColorDefaultBrush",
+        "TextFillColorPrimaryBrush",
+        "TextFillColorSecondaryBrush",
+        "TextFillColorTertiaryBrush",
+        "NavigationViewDefaultPaneBackground",
+        "NavigationViewExpandedPaneBackground",
+        "NavigationViewContentBackground",
+        "ControlFillColorDefaultBrush",
+        "ControlFillColorSecondaryBrush"
+    ];
+
+    private void ClearPaletteOverrides()
+    {
+        RootGrid.ClearValue(Panel.BackgroundProperty);
+        NavView.ClearValue(Control.BackgroundProperty);
+        MainMenuBarBorder.ClearValue(Border.BackgroundProperty);
+        MainMenuBarBorder.ClearValue(Border.BorderBrushProperty);
+        TransportBar.ClearValue(Border.BackgroundProperty);
+        TransportBar.ClearValue(Border.BorderBrushProperty);
+        AppTitleBar.ClearValue(Panel.BackgroundProperty);
+        TitleBarLabel.ClearValue(TextBlock.ForegroundProperty);
+        ExplorerStatusBar.ClearValue(Border.BackgroundProperty);
+        ExplorerStatusBar.ClearValue(Border.BorderBrushProperty);
+        FpsSidebar.ClearValue(Border.BackgroundProperty);
+        FpsSidebar.ClearValue(Border.BorderBrushProperty);
+        MusicBanner.ClearValue(Border.BackgroundProperty);
+        MusicBanner.ClearValue(Border.BorderBrushProperty);
+        foreach (var k in ThemeBrushKeys)
+        {
+            RootGrid.Resources.Remove(k);
+            Application.Current.Resources.Remove(k);
+        }
+    }
+
+    private void ApplyStaticPalette(string key, string baseMode, string bgHex, string surfaceHex, string cardHex,
+        string elevatedHex, string borderHex, string accentHex, string textHex, string secTextHex, string tertTextHex)
+    {
+        // Disable Mica backdrop for solid curated themes so OS wallpaper/focus shifts NEVER blink or bleed through!
+        if (SystemBackdrop != null) SystemBackdrop = null;
+
+        var targetTheme = baseMode.Equals("Light", StringComparison.OrdinalIgnoreCase) ? ElementTheme.Light : ElementTheme.Dark;
+        if (RootGrid.RequestedTheme != targetTheme)
+            RootGrid.RequestedTheme = targetTheme;
+
+        var bg = ParseHexColor(bgHex) ?? (targetTheme == ElementTheme.Light ? Colors.White : ColorHelper.FromArgb(255, 24, 24, 26));
+        var surface = ParseHexColor(surfaceHex) ?? bg;
+        var card = ParseHexColor(cardHex) ?? bg;
+        var elevated = ParseHexColor(elevatedHex) ?? card;
+        var border = ParseHexColor(borderHex) ?? (targetTheme == ElementTheme.Light ? ColorHelper.FromArgb(255, 220, 220, 224) : ColorHelper.FromArgb(255, 58, 58, 66));
+        var fg = ParseHexColor(textHex) ?? (targetTheme == ElementTheme.Light ? Colors.Black : Colors.White);
+        var fg2 = ParseHexColor(secTextHex) ?? fg;
+        var fg3 = ParseHexColor(tertTextHex) ?? fg2;
+        var subtleHover = targetTheme == ElementTheme.Light
+            ? ColorHelper.FromArgb(20, fg.R, fg.G, fg.B)
+            : ColorHelper.FromArgb(26, 255, 255, 255);
+        var subtlePress = targetTheme == ElementTheme.Light
+            ? ColorHelper.FromArgb(34, fg.R, fg.G, fg.B)
+            : ColorHelper.FromArgb(42, 255, 255, 255);
+
+        SetBrushResource("SolidBackgroundFillColorBaseBrush", bg);
+        SetBrushResource("SolidBackgroundFillColorSecondaryBrush", surface);
+        SetBrushResource("SolidBackgroundFillColorTertiaryBrush", elevated);
+        SetBrushResource("LayerFillColorDefaultBrush", surface);
+        SetBrushResource("CardBackgroundFillColorDefaultBrush", card);
+        SetBrushResource("CardBackgroundFillColorSecondaryBrush", elevated);
+        SetBrushResource("CardStrokeColorDefaultBrush", border);
+        SetBrushResource("DividerStrokeColorDefaultBrush", border);
+        SetBrushResource("SubtleFillColorSecondaryBrush", subtleHover);
+        SetBrushResource("SubtleFillColorTertiaryBrush", subtlePress);
+        SetBrushResource("ControlFillColorDefaultBrush", elevated);
+        SetBrushResource("ControlFillColorSecondaryBrush", card);
+        SetBrushResource("TextFillColorPrimaryBrush", fg);
+        SetBrushResource("TextFillColorSecondaryBrush", fg2);
+        SetBrushResource("TextFillColorTertiaryBrush", fg3);
+        SetBrushResource("NavigationViewDefaultPaneBackground", surface);
+        SetBrushResource("NavigationViewExpandedPaneBackground", surface);
+        SetBrushResource("NavigationViewContentBackground", bg);
+
+        RootGrid.Background = new SolidColorBrush(bg);
+        NavView.Background = new SolidColorBrush(bg);
+        AppTitleBar.Background = new SolidColorBrush(surface);
+        TitleBarLabel.Foreground = new SolidColorBrush(fg);
+        MainMenuBarBorder.Background = new SolidColorBrush(surface);
+        MainMenuBarBorder.BorderBrush = new SolidColorBrush(border);
+        TransportBar.Background = new SolidColorBrush(surface);
+        TransportBar.BorderBrush = new SolidColorBrush(border);
+        ExplorerStatusBar.Background = new SolidColorBrush(card);
+        ExplorerStatusBar.BorderBrush = new SolidColorBrush(border);
+        FpsSidebar.Background = new SolidColorBrush(surface);
+        FpsSidebar.BorderBrush = new SolidColorBrush(border);
+        MusicBanner.Background = new SolidColorBrush(card);
+        MusicBanner.BorderBrush = new SolidColorBrush(border);
+
+        ApplyAccentColor(accentHex);
+        _appliedThemeKey = key;
+        UpdateTitleBarColors();
+        UpdateShuffleRepeatVisuals();
+    }
+
+    private void ApplyVideoLaunchMode(bool fromExternalLaunch)
+    {
+        var mode = App.Settings.VideoLaunchMode;
+        if (string.Equals(mode, "SameAsApp", StringComparison.OrdinalIgnoreCase))
+        {
+            if (fromExternalLaunch)
+            {
+                if (App.Settings.LaunchMode == "Maximized")
+                    (_appWin.Presenter as OverlappedPresenter)?.Maximize();
+                else if (App.Settings.LaunchMode == "Fullscreen")
+                    ToggleFullscreen(false);
+            }
+            return;
+        }
+
+        switch (mode)
+        {
+            case "Windowed":
+                if (fromExternalLaunch)
+                {
+                    if (_isFullscreen) ToggleFullscreen(false);
+                    if (_isMiniPlayer) ToggleMiniPlayer();
+                    (_appWin.Presenter as OverlappedPresenter)?.Restore();
+                }
+                break;
+            case "Maximized":
+                if (_isFullscreen) ToggleFullscreen(false);
+                if (_isMiniPlayer) ToggleMiniPlayer();
+                (_appWin.Presenter as OverlappedPresenter)?.Maximize();
+                break;
+            case "Fullscreen":
+                if (!_isFullscreen) ToggleFullscreen(false);
+                break;
+            case "MiniPlayer":
+                if (!_isMiniPlayer) ToggleMiniPlayer();
+                break;
+        }
     }
 
     private void UpdateTitleBarColors()
@@ -394,6 +650,7 @@ public sealed partial class MainWindow : Window
             SelectComboByTag(ThemeCombo, App.Settings.ThemeMode);
         SelectComboByTag(HwDecCombo, App.Settings.HwAccel);
         SelectComboByTag(LaunchModeCombo, App.Settings.LaunchMode);
+        SelectComboByTag(VideoLaunchModeCombo, App.Settings.VideoLaunchMode);
         if (FontCombo.Items.Contains(App.Settings.FontFamilyName))
             FontCombo.SelectedItem = App.Settings.FontFamilyName;
         _updatingUi = prev;
@@ -515,6 +772,12 @@ public sealed partial class MainWindow : Window
         BarArtist.Visibility = Visibility.Visible;
         BarTitle.FontSize = 14.0;
         SetControlsVisibility(true);
+        var ctName = App.Settings.ActiveCustomTheme;
+        if (!string.IsNullOrEmpty(ctName))
+        {
+            var ct = App.Settings.CustomThemes.FirstOrDefault(t => t.Name == ctName);
+            if (ct != null) { ApplyCustomTheme(ct); return; }
+        }
         ApplyTheme(App.Settings.ThemeMode);
     }
 
@@ -1065,6 +1328,7 @@ public sealed partial class MainWindow : Window
 
     private void ExitNowPlayingVideo()
     {
+        _hasActiveVideoOverlayMode = false;
         if (_isMiniPlayer) ToggleMiniPlayer();
         if (_isFullscreen) ToggleFullscreen();
         HideAllOverlays();
@@ -1253,6 +1517,60 @@ public sealed partial class MainWindow : Window
     }
 
     // ---- Library & Folder-Grouped Windows 11 Explorer ----
+    private void PatchThumbnailsInPlace()
+    {
+        var fresh = App.Db.GetAllMedia();
+        var byId = new Dictionary<long, MediaItem>(fresh.Count);
+        foreach (var f in fresh) byId[f.Id] = f;
+
+        bool changedAny = false;
+        foreach (var m in _allMedia)
+        {
+            if (byId.TryGetValue(m.Id, out var fm) && !string.IsNullOrEmpty(fm.ThumbnailPath) && fm.ThumbnailPath != m.ThumbnailPath)
+            {
+                m.ThumbnailPath = fm.ThumbnailPath;
+                m.DurationSecs = fm.DurationSecs > 0 ? fm.DurationSecs : m.DurationSecs;
+                m.Width = fm.Width > 0 ? fm.Width : m.Width;
+                m.Height = fm.Height > 0 ? fm.Height : m.Height;
+                m.InvalidateThumbnailCache();
+                m.Notify(nameof(MediaItem.ThumbnailImage));
+                m.Notify(nameof(MediaItem.HasThumbnail));
+                m.Notify(nameof(MediaItem.NoThumbnail));
+                m.Notify(nameof(MediaItem.DurationText));
+                m.Notify(nameof(MediaItem.MetaLine));
+                changedAny = true;
+            }
+        }
+
+        if (!changedAny) return;
+
+        foreach (var entry in _explorerItems)
+        {
+            if (entry.IsFile && entry.Media != null && byId.TryGetValue(entry.Media.Id, out var fm))
+            {
+                if (entry.Media.ThumbnailPath != fm.ThumbnailPath)
+                {
+                    entry.Media.ThumbnailPath = fm.ThumbnailPath;
+                    entry.Media.InvalidateThumbnailCache();
+                }
+                entry.NotifyThumbnailChanged();
+            }
+        }
+
+        if (_currentMedia != null && byId.TryGetValue(_currentMedia.Id, out var cf) && cf.HasThumbnail && !_currentMedia.HasThumbnail)
+        {
+            _currentMedia.ThumbnailPath = cf.ThumbnailPath;
+            _currentMedia.InvalidateThumbnailCache();
+            BarArtImage.Source = _currentMedia.ThumbnailImage;
+            if (_currentMedia.IsAudio)
+            {
+                MusicNowArtImage.Source = _currentMedia.ThumbnailImage;
+                MusicNowArtIcon.Visibility = Visibility.Collapsed;
+                if (_inNowPlayingMusic) UpdateMusicStage();
+            }
+        }
+    }
+
     private void ReloadLibrary()
     {
         _allMedia = App.Db.GetAllMedia();
@@ -1533,7 +1851,6 @@ public sealed partial class MainWindow : Window
             _updatingSelection = false;
         }
         ApplyExplorerViewMode(prefs);
-        UpdateGridItemWidth();
         DispatcherQueue.TryEnqueue(UpdateGridItemWidth);
         UpdateSelectionBar();
         ExplorerCountText.Text = _explorerItems.Count == 1 ? "1 item" : $"{_explorerItems.Count} items";
@@ -1622,7 +1939,6 @@ public sealed partial class MainWindow : Window
             _updatingSelection = false;
         }
         ApplyExplorerViewMode(prefs);
-        UpdateGridItemWidth();
         DispatcherQueue.TryEnqueue(UpdateGridItemWidth);
         UpdateSelectionBar();
         ExplorerCountText.Text = _explorerItems.Count == 1 ? "1 item" : $"{_explorerItems.Count} items";
@@ -2823,7 +3139,7 @@ public sealed partial class MainWindow : Window
         PlayMedia(item, buildQueue);
     }
 
-    private void PlayMedia(MediaItem item, bool buildQueue = true)
+    private void PlayMedia(MediaItem item, bool buildQueue = true, bool fromExternalLaunch = false)
     {
         SaveResumeNow();
         if (item.Format != "STREAM" && !File.Exists(item.Path))
@@ -2877,6 +3193,11 @@ public sealed partial class MainWindow : Window
         if (item.IsVideo)
         {
             MusicBanner.Visibility = Visibility.Collapsed;
+            if (!fromExternalLaunch && !_hasActiveVideoOverlayMode)
+            {
+                _hasActiveVideoOverlayMode = true;
+                ApplyVideoLaunchMode(fromExternalLaunch: false);
+            }
             EnterNowPlayingVideo();
         }
         else
@@ -3101,21 +3422,35 @@ public sealed partial class MainWindow : Window
     // ---- Sync UI & Zero-GC Video Rendering ----
     private void SyncPlayerUi()
     {
-        AboutSubtitle.Text = $"Version {UpdateService.CurrentVersion} · {(App.Paths.IsPortable ? "Portable Edition" : "Installed Edition")} · libmpv API {App.Player.ApiVersion}";
         var playing = App.Player.IsPlaying;
-        BarPlayIcon.Glyph = playing ? "\uE769" : "\uE768";
-        if (_currentMedia != null) BarTitle.Text = _currentMedia.DisplayTitle;
+        if (playing != _lastUiPlaying)
+        {
+            _lastUiPlaying = playing;
+            BarPlayIcon.Glyph = playing ? "\uE769" : "\uE768";
+        }
+        if (_currentMedia != null)
+        {
+            var title = _currentMedia.DisplayTitle;
+            if (title != _lastUiTitle)
+            {
+                _lastUiTitle = title;
+                BarTitle.Text = title;
+            }
+        }
 
         var dur = App.Player.DurationSecs > 0 ? App.Player.DurationSecs : (_currentMedia?.DurationSecs ?? 0);
         var pos = App.Player.EofReached && dur > 0 ? dur : App.Player.PositionSecs;
-        BarPosText.Text = MediaFormats.FormatTime(pos);
-        BarDurText.Text = MediaFormats.FormatTime(dur);
+        var posTxt = MediaFormats.FormatTime(pos);
+        var durTxt = MediaFormats.FormatTime(dur);
+        if (posTxt != _lastUiPosText) { _lastUiPosText = posTxt; BarPosText.Text = posTxt; }
+        if (durTxt != _lastUiDurText) { _lastUiDurText = durTxt; BarDurText.Text = durTxt; }
 
         if (!_isDraggingSeek && dur > 0.1)
         {
             _updatingUi = true;
-            SeekSlider.Maximum = dur;
-            SeekSlider.Value = Math.Clamp(pos, 0, dur);
+            if (Math.Abs(SeekSlider.Maximum - dur) > 0.2) SeekSlider.Maximum = dur;
+            var clamped = Math.Clamp(pos, 0, dur);
+            if (Math.Abs(SeekSlider.Value - clamped) > 0.08) SeekSlider.Value = clamped;
             _updatingUi = false;
         }
 
@@ -3126,10 +3461,10 @@ public sealed partial class MainWindow : Window
             App.Db.UpdateResume(_currentMedia.Id, pos, dur);
         }
 
-        // Keep MenuBar toggles & dynamic Audio/Subtitle submenus in sync for keyboard access (Alt+A / Alt+S)
-        MenuShuffle.IsChecked = App.Settings.Shuffle;
-        MenuMute.IsChecked = App.Settings.Muted;
-        MenuRepeat.Text = $"Repeat: {App.Settings.RepeatMode}";
+        // Keep MenuBar toggles & dynamic Audio/Subtitle submenus in sync only when changed
+        if (_lastUiShuffle != App.Settings.Shuffle) { _lastUiShuffle = App.Settings.Shuffle; MenuShuffle.IsChecked = App.Settings.Shuffle; }
+        if (_lastUiMuted != App.Settings.Muted) { _lastUiMuted = App.Settings.Muted; MenuMute.IsChecked = App.Settings.Muted; }
+        if (_lastUiRepeat != App.Settings.RepeatMode) { _lastUiRepeat = App.Settings.RepeatMode; MenuRepeat.Text = $"Repeat: {App.Settings.RepeatMode}"; }
         var sig = string.Join("|",
             App.Settings.OutputDevice,
             string.Join(",", App.Player.OutputDevices.Select(d => d.Name)),
@@ -3144,14 +3479,19 @@ public sealed partial class MainWindow : Window
 
     private void OnCompositionRendering(object? sender, object e)
     {
-        if (!_inNowPlayingVideo && !App.Player.HasFile) return;
+        // Zero work on VSync when no video player is active!
+        if (!_inNowPlayingVideo) return;
+
+        bool ambOn = App.Settings.Ambience.VisualActive;
+        bool gpuActive = _gpuPresenter?.IsInitialized == true;
 
         // When D3D11 SwapChainPanel GPU presenter is active, skip CPU WriteableBitmap upload entirely!
-        if (_gpuPresenter?.IsInitialized == true)
+        if (gpuActive)
         {
             _presentedFps = App.Player.OutputFps;
+            if (!ambOn) return;
         }
-        else
+        else if (App.Player.HasFile)
         {
             bool presented = false;
             if (_videoBmp != null)
@@ -3201,7 +3541,6 @@ public sealed partial class MainWindow : Window
         }
 
         // Real-time YouTube-style blurred live video ambient glow!
-        bool ambOn = App.Settings.Ambience.VisualActive && _inNowPlayingVideo;
         App.Player.SetAmbientVisualActive(ambOn);
         if (ambOn)
         {
@@ -3223,18 +3562,18 @@ public sealed partial class MainWindow : Window
     {
         App.Player.SetAmbientVisualActive(App.Settings.Ambience.VisualActive && _inNowPlayingVideo);
 
-        // Subtle animated Aurora shift for Music banner & dedicated Music stage
-        if (App.Settings.Ambience.VisualActive && (MusicBanner.Visibility == Visibility.Visible || _inNowPlayingMusic))
+        // Subtle static-friendly Aurora shift only when Music Ambience is explicitly active & playing
+        if (App.Settings.Ambience.VisualActive && App.Player.IsPlaying && (MusicBanner.Visibility == Visibility.Visible || _inNowPlayingMusic))
         {
-            _auroraPhase += 0.08;
-            double op = 0.50 + 0.22 * Math.Sin(_auroraPhase);
+            _auroraPhase += 0.06;
+            double op = 0.52 + 0.14 * Math.Sin(_auroraPhase);
             MusicAuroraGlow.Opacity = op;
             MusicStageAuroraGlow.Opacity = op;
         }
 
-        // Update live FPS readout on Transport Bar & FPS Sidebar (~4 Hz)
+        // Update live FPS readout only while video player or FPS sidebar is visible
         var nowTick = Environment.TickCount64;
-        if (nowTick - _lastFpsUiTick >= 240)
+        if ((_inNowPlayingVideo || FpsSidebar.Visibility == Visibility.Visible) && nowTick - _lastFpsUiTick >= 350)
         {
             _lastFpsUiTick = nowTick;
             UpdateFpsTelemetryUi();
@@ -3484,13 +3823,16 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void OpenFilePath(string path)
+    private void OpenFilePath(string path, bool fromExternalLaunch = false)
     {
         var m = MakeAdHoc(path);
         m.Id = App.Db.UpsertMedia(m);
         ReloadLibrary();
         var hydrated = _allMedia.FirstOrDefault(x => x.Id == m.Id) ?? m;
-        OpenItem(hydrated);
+        if (hydrated.IsVideo)
+            PlayMedia(hydrated, buildQueue: true, fromExternalLaunch: fromExternalLaunch);
+        else
+            OpenItem(hydrated);
     }
 
     private static MediaItem MakeAdHoc(string path)
@@ -3524,6 +3866,7 @@ public sealed partial class MainWindow : Window
 
     private void Stop_Click(object sender, RoutedEventArgs e)
     {
+        _hasActiveVideoOverlayMode = false;
         SaveResumeNow();
         App.Player.Stop();
         VideoImage.Source = null;
@@ -4074,15 +4417,10 @@ public sealed partial class MainWindow : Window
 
     private void ApplyCustomTheme(CustomThemePreset t)
     {
-        ApplyTheme(t.BaseMode);
-        ApplyAccentColor(t.AccentHex);
+        ApplyStaticPalette($"custom:{t.Name}", t.BaseMode, t.BackgroundHex, t.CardHex, t.CardHex, t.CardHex,
+            t.BaseMode.Equals("Light", StringComparison.OrdinalIgnoreCase) ? "#D0D0D6" : "#3A3A44",
+            t.AccentHex, t.TextHex, t.TextHex, t.TextHex);
         ApplyFontFamily(t.FontFamilyName);
-        if (ParseHexColor(t.BackgroundHex) is { } bg)
-            RootGrid.Background = new SolidColorBrush(bg);
-        if (ParseHexColor(t.CardHex) is { } card)
-            TransportBar.Background = new SolidColorBrush(card);
-        if (ParseHexColor(t.TextHex) is { } fg)
-            TitleBarLabel.Foreground = new SolidColorBrush(fg);
 
         bool prev = _updatingUi;
         _updatingUi = true;
@@ -4098,10 +4436,13 @@ public sealed partial class MainWindow : Window
         App.Settings.ThemeMode = ci.Tag?.ToString() ?? "System";
         App.Settings.ActiveCustomTheme = "";
         _updatingUi = true; CustomThemeCombo.SelectedIndex = -1; _updatingUi = false;
-        RootGrid.ClearValue(Panel.BackgroundProperty);
-        TransportBar.ClearValue(Border.BackgroundProperty);
-        TitleBarLabel.ClearValue(TextBlock.ForegroundProperty);
-        if (!_inNowPlayingVideo && !_inImageViewer) ApplyTheme(App.Settings.ThemeMode);
+        var builtIn = ThemeCatalog.Find(App.Settings.ThemeMode);
+        if (builtIn != null)
+        {
+            App.Settings.AccentHex = builtIn.AccentHex;
+            _updatingUi = true; AccentHexBox.Text = builtIn.AccentHex; _updatingUi = false;
+        }
+        if (!_inNowPlayingVideo && !_inImageViewer && !_inNowPlayingMusic) ApplyTheme(App.Settings.ThemeMode);
         App.SaveSettings();
         ShowOsd("\uE790", $"Theme: {App.Settings.ThemeMode}");
     }
@@ -4112,6 +4453,15 @@ public sealed partial class MainWindow : Window
         App.Settings.LaunchMode = ci.Tag?.ToString() ?? "Windowed";
         App.SaveSettings();
         ShowOsd("\uE740", $"Launch mode: {App.Settings.LaunchMode}");
+    }
+
+    private void VideoLaunchModeCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingUi || VideoLaunchModeCombo.SelectedItem is not ComboBoxItem ci) return;
+        App.Settings.VideoLaunchMode = ci.Tag?.ToString() ?? "SameAsApp";
+        App.SaveSettings();
+        var label = ci.Content?.ToString() ?? App.Settings.VideoLaunchMode;
+        ShowOsd("\uE714", $"Video launch mode: {label}");
     }
 
     private void FontCombo_Changed(object sender, SelectionChangedEventArgs e)
@@ -4194,8 +4544,6 @@ public sealed partial class MainWindow : Window
         if (App.Settings.ActiveCustomTheme == name)
         {
             App.Settings.ActiveCustomTheme = "";
-            RootGrid.ClearValue(Panel.BackgroundProperty);
-            TransportBar.ClearValue(Border.BackgroundProperty);
             ApplyTheme(App.Settings.ThemeMode);
         }
         RefreshCustomThemeCombo();

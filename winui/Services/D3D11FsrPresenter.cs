@@ -169,6 +169,12 @@ public sealed unsafe class D3D11FsrPresenter : IDisposable
     private nint _easuTex, _easuSrv, _easuRtv;
     private int _easuW, _easuH;
     private int _panelW, _panelH;
+    private bool _lastFsrEnabled;
+    private int _lastTargetResHeight;
+    private float _lastSharpness = 0.65f;
+    private bool _lastFlipH;
+    private int _lastRotDeg;
+    private double _lastVideoAspect;
 
     private readonly object _lock = new();
     public bool IsInitialized { get; private set; }
@@ -619,10 +625,17 @@ float4 PSRcas(VSOut i) : SV_TARGET
             if (nw == _panelW && nh == _panelH) return;
             _panelW = nw;
             _panelH = nh;
+            // Unbind RTV cleanly before ResizeBuffers to avoid D3D11 hazard & black flash
+            nint nullRt = 0;
+            ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)Vtbl(_ctx, 33))(_ctx, 1, &nullRt, 0);
             Release(ref _backRtv);
             ((delegate* unmanaged[Stdcall]<nint, uint, uint, uint, int, uint, int>)Vtbl(_swapChain, 13))(
                 _swapChain, 3, (uint)_panelW, (uint)_panelH, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
             CreateBackbufferRtv();
+            if (_hasCurr && _backRtv != 0)
+            {
+                RenderAndPresentCore(1f, 0, _lastFsrEnabled, _lastTargetResHeight, _lastSharpness, _lastFlipH, _lastRotDeg, _lastVideoAspect);
+            }
         }
     }
 
@@ -722,6 +735,15 @@ float4 PSRcas(VSOut i) : SV_TARGET
         ((delegate* unmanaged[Stdcall]<nint, uint, D3D11_VIEWPORT*, void>)Vtbl(_ctx, 44))(_ctx, 1, &vp);
     }
 
+    public void RePresentLast(bool fsrEnabled, int targetResHeight, float sharpness01, bool flipH, int rotDeg, double videoAspect)
+    {
+        lock (_lock)
+        {
+            if (!IsInitialized || !_hasCurr || _backRtv == 0) return;
+            RenderAndPresentCore(1f, 0, fsrEnabled, targetResHeight, sharpness01, flipH, rotDeg, videoAspect);
+        }
+    }
+
     public bool RenderAndPresent(
         float blendT,
         int interpMode, // 0 = off, 1 = smooth, 2 = motion-adaptive
@@ -734,97 +756,119 @@ float4 PSRcas(VSOut i) : SV_TARGET
     {
         lock (_lock)
         {
-            if (!IsInitialized || !_hasCurr || _backRtv == 0 || _srcW <= 0 || _srcH <= 0) return false;
+            return RenderAndPresentCore(blendT, interpMode, fsrEnabled, targetResHeight, sharpness01, flipH, rotDeg, videoAspect);
+        }
+    }
 
-            int activeInterp = _hasPrev ? interpMode : 0;
-            nint activeSrv = _currSrv;
+    private bool RenderAndPresentCore(
+        float blendT,
+        int interpMode,
+        bool fsrEnabled,
+        int targetResHeight,
+        float sharpness01,
+        bool flipH,
+        int rotDeg,
+        double videoAspect)
+    {
+        if (!IsInitialized || !_hasCurr || _backRtv == 0 || _srcW <= 0 || _srcH <= 0) return false;
+        _lastFsrEnabled = fsrEnabled;
+        _lastTargetResHeight = targetResHeight;
+        _lastSharpness = sharpness01;
+        _lastFlipH = flipH;
+        _lastRotDeg = rotDeg;
+        _lastVideoAspect = videoAspect;
 
-            ((delegate* unmanaged[Stdcall]<nint, int, void>)Vtbl(_ctx, 24))(_ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            ((delegate* unmanaged[Stdcall]<nint, nint, void>)Vtbl(_ctx, 43))(_ctx, _rasterState);
-            nint samp = _sampler;
-            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 10))(_ctx, 0, 1, &samp);
-            ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 11))(_ctx, _vs, 0, 0);
+        int activeInterp = _hasPrev ? interpMode : 0;
+        nint activeSrv = _currSrv;
 
-            nint cb0 = _cbInterp, cb1 = _cbFsr;
-            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 16))(_ctx, 0, 1, &cb0);
-            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 16))(_ctx, 1, 1, &cb1);
+        ((delegate* unmanaged[Stdcall]<nint, int, void>)Vtbl(_ctx, 24))(_ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ((delegate* unmanaged[Stdcall]<nint, nint, void>)Vtbl(_ctx, 43))(_ctx, _rasterState);
+        nint samp = _sampler;
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 10))(_ctx, 0, 1, &samp);
+        ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 11))(_ctx, _vs, 0, 0);
 
-            // PASS 1: GPU Temporal Frame Interpolation (prevTex + currTex -> blendTex)
-            if (activeInterp != 0)
-            {
-                WriteConstantBuffer(_cbInterp, new InterpCB { BlendT = blendT, Mode = activeInterp, SrcW = _srcW, SrcH = _srcH });
-                nint rt = _blendRtv;
-                ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)Vtbl(_ctx, 33))(_ctx, 1, &rt, 0);
-                SetViewport(0, 0, _srcW, _srcH);
-                nint* srvs = stackalloc nint[2] { _currSrv, _prevSrv };
-                ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 2, srvs);
-                ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 9))(_ctx, _psInterp, 0, 0);
-                ((delegate* unmanaged[Stdcall]<nint, uint, uint, void>)Vtbl(_ctx, 13))(_ctx, 3, 0);
-                nint* clr = stackalloc nint[2] { 0, 0 };
-                ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 2, clr);
-                activeSrv = _blendSrv;
-            }
+        nint cb0 = _cbInterp, cb1 = _cbFsr;
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 16))(_ctx, 0, 1, &cb0);
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 16))(_ctx, 1, 1, &cb1);
 
-            // Compute exact aspect-preserving output viewport inside SwapChainPanel
-            int rotQ = ((rotDeg % 360) + 360) % 360 / 90;
-            double aspect = videoAspect > 0.1 ? videoAspect : ((double)_srcW / _srcH);
-            if ((rotQ & 1) == 1) aspect = 1.0 / aspect;
+        // PASS 1: GPU Temporal Frame Interpolation (prevTex + currTex -> blendTex)
+        if (activeInterp != 0)
+        {
+            WriteConstantBuffer(_cbInterp, new InterpCB { BlendT = blendT, Mode = activeInterp, SrcW = _srcW, SrcH = _srcH });
+            nint rt = _blendRtv;
+            ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)Vtbl(_ctx, 33))(_ctx, 1, &rt, 0);
+            SetViewport(0, 0, _srcW, _srcH);
+            nint* srvs = stackalloc nint[2] { _currSrv, _prevSrv };
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 2, srvs);
+            ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 9))(_ctx, _psInterp, 0, 0);
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, void>)Vtbl(_ctx, 13))(_ctx, 3, 0);
+            nint* clr = stackalloc nint[2] { 0, 0 };
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 2, clr);
+            activeSrv = _blendSrv;
+        }
 
-            float fitW = _panelW, fitH = (float)(_panelW / aspect);
-            if (fitH > _panelH) { fitH = _panelH; fitW = (float)(_panelH * aspect); }
-            float vx = (_panelW - fitW) * 0.5f;
-            float vy = (_panelH - fitH) * 0.5f;
+        // Compute exact aspect-preserving output viewport inside SwapChainPanel
+        int rotQ = ((rotDeg % 360) + 360) % 360 / 90;
+        double aspect = videoAspect > 0.1 ? videoAspect : ((double)_srcW / _srcH);
+        if ((rotQ & 1) == 1) aspect = 1.0 / aspect;
 
-            // Compute FSR 1 target resolution preserving unrotated source aspect (rotation applied in Pass 3)
-            double srcAspect = (double)_srcW / _srcH;
-            int dstH = targetResHeight > 0 ? targetResHeight : (int)Math.Round((rotQ & 1) == 1 ? fitW : fitH);
-            int dstW = Math.Max(64, (int)Math.Round(dstH * srcAspect));
-            dstW = Math.Min(3840, dstW);
-            dstH = Math.Min(2160, dstH);
+        float fitW = _panelW, fitH = (float)(_panelW / aspect);
+        if (fitH > _panelH) { fitH = _panelH; fitW = (float)(_panelH * aspect); }
+        float vx = (_panelW - fitW) * 0.5f;
+        float vy = (_panelH - fitH) * 0.5f;
 
-            var fsrCb = new FsrCB
-            {
-                SrcW = _srcW, SrcH = _srcH, DstW = dstW, DstH = dstH,
-                Sharpness = Math.Clamp(sharpness01, 0f, 1f),
-                FlipH = flipH ? 1f : 0f,
-                RotQuad = rotQ
-            };
-            WriteConstantBuffer(_cbFsr, fsrCb);
+        // Compute FSR 1 target resolution preserving unrotated source aspect (rotation applied in Pass 3)
+        double srcAspect = (double)_srcW / _srcH;
+        int dstH = targetResHeight > 0 ? targetResHeight : (int)Math.Round((rotQ & 1) == 1 ? fitW : fitH);
+        int dstW = Math.Max(64, (int)Math.Round(dstH * srcAspect));
+        dstW = Math.Min(3840, dstW);
+        dstH = Math.Min(2160, dstH);
 
-            // PASS 2: AMD FSR 1.0 EASU (12-tap Edge-Adaptive Spatial Upsampling -> easuTex)
-            if (fsrEnabled)
-            {
-                EnsureEasuTarget(dstW, dstH);
-                nint rtE = _easuRtv;
-                ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)Vtbl(_ctx, 33))(_ctx, 1, &rtE, 0);
-                SetViewport(0, 0, dstW, dstH);
-                nint s0 = activeSrv;
-                ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &s0);
-                ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 9))(_ctx, _psEasu, 0, 0);
-                ((delegate* unmanaged[Stdcall]<nint, uint, uint, void>)Vtbl(_ctx, 13))(_ctx, 3, 0);
-                nint clr = 0;
-                ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &clr);
-                activeSrv = _easuSrv;
-            }
+        var fsrCb = new FsrCB
+        {
+            SrcW = _srcW, SrcH = _srcH, DstW = dstW, DstH = dstH,
+            Sharpness = Math.Clamp(sharpness01, 0f, 1f),
+            FlipH = flipH ? 1f : 0f,
+            RotQuad = rotQ
+        };
+        WriteConstantBuffer(_cbFsr, fsrCb);
 
-            // PASS 3: Present to SwapChainPanel backbuffer (RCAS sharpening when FSR 1 is ON, else Blit)
-            nint backRtv = _backRtv;
+        // PASS 2: AMD FSR 1.0 EASU (12-tap Edge-Adaptive Spatial Upsampling -> easuTex)
+        if (fsrEnabled)
+        {
+            EnsureEasuTarget(dstW, dstH);
+            nint rtE = _easuRtv;
+            ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)Vtbl(_ctx, 33))(_ctx, 1, &rtE, 0);
+            SetViewport(0, 0, dstW, dstH);
+            nint s0 = activeSrv;
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &s0);
+            ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 9))(_ctx, _psEasu, 0, 0);
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, void>)Vtbl(_ctx, 13))(_ctx, 3, 0);
+            nint clr = 0;
+            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &clr);
+            activeSrv = _easuSrv;
+        }
+
+        // PASS 3: Present to SwapChainPanel backbuffer (RCAS sharpening when FSR 1 is ON, else Blit)
+        nint backRtv = _backRtv;
+        if (vx > 0.5f || vy > 0.5f)
+        {
             float* black = stackalloc float[4] { 0f, 0f, 0f, 1f };
             ((delegate* unmanaged[Stdcall]<nint, nint, float*, void>)Vtbl(_ctx, 50))(_ctx, backRtv, black);
-            ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)Vtbl(_ctx, 33))(_ctx, 1, &backRtv, 0);
-            SetViewport(vx, vy, fitW, fitH);
-            nint sFinal = activeSrv;
-            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &sFinal);
-            ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 9))(_ctx, fsrEnabled ? _psRcas : _psBlit, 0, 0);
-            ((delegate* unmanaged[Stdcall]<nint, uint, uint, void>)Vtbl(_ctx, 13))(_ctx, 3, 0);
-            nint clrF = 0;
-            ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &clrF);
-
-            // Present with SyncInterval=0 + DXGI_PRESENT_DO_NOT_WAIT (0x8): NEVER stalls decode thread if DWM queue is full!
-            int hr = ((delegate* unmanaged[Stdcall]<nint, uint, uint, int>)Vtbl(_swapChain, 8))(_swapChain, 0, 0x8u);
-            if (hr == unchecked((int)0x887A000A)) return false; // DXGI_ERROR_WAS_STILL_DRAWING
-            return hr >= 0;
         }
+        ((delegate* unmanaged[Stdcall]<nint, uint, nint*, nint, void>)Vtbl(_ctx, 33))(_ctx, 1, &backRtv, 0);
+        SetViewport(vx, vy, fitW, fitH);
+        nint sFinal = activeSrv;
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &sFinal);
+        ((delegate* unmanaged[Stdcall]<nint, nint, nint, uint, void>)Vtbl(_ctx, 9))(_ctx, fsrEnabled ? _psRcas : _psBlit, 0, 0);
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, void>)Vtbl(_ctx, 13))(_ctx, 3, 0);
+        nint clrF = 0;
+        ((delegate* unmanaged[Stdcall]<nint, uint, uint, nint*, void>)Vtbl(_ctx, 8))(_ctx, 0, 1, &clrF);
+
+        // Present with SyncInterval=0 + DXGI_PRESENT_DO_NOT_WAIT (0x8): never stalls decode thread
+        int hr = ((delegate* unmanaged[Stdcall]<nint, uint, uint, int>)Vtbl(_swapChain, 8))(_swapChain, 0, 0x8u);
+        if (hr == unchecked((int)0x887A000A)) return false; // DXGI_ERROR_WAS_STILL_DRAWING
+        return hr >= 0;
     }
 
     public void Dispose()

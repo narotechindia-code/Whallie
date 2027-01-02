@@ -507,10 +507,108 @@ public static class FontCatalog
     }
 }
 
+public sealed class ThemePalette
+{
+    public string Name { get; init; } = "";
+    public string BaseMode { get; init; } = "Dark"; // Dark | Light
+    public string BackgroundHex { get; init; } = "#1C1C1E";
+    public string SurfaceHex { get; init; } = "#161618";
+    public string CardHex { get; init; } = "#262629";
+    public string ElevatedHex { get; init; } = "#2E2E32";
+    public string BorderHex { get; init; } = "#3A3A3E";
+    public string AccentHex { get; init; } = "#0078D4";
+    public string TextHex { get; init; } = "#FFFFFF";
+    public string SecondaryTextHex { get; init; } = "#B0B0B8";
+    public string TertiaryTextHex { get; init; } = "#808088";
+}
+
+public static class ThemeCatalog
+{
+    public static readonly IReadOnlyList<ThemePalette> BuiltIn =
+    [
+        // Dark themes
+        new ThemePalette
+        {
+            Name = "Dracula Dark", BaseMode = "Dark",
+            BackgroundHex = "#282A36", SurfaceHex = "#21222C", CardHex = "#313442", ElevatedHex = "#3A3E4F",
+            BorderHex = "#44475A", AccentHex = "#BD93F9",
+            TextHex = "#F8F8F2", SecondaryTextHex = "#C2C6D8", TertiaryTextHex = "#8E94AC"
+        },
+        new ThemePalette
+        {
+            Name = "GitHub Dark", BaseMode = "Dark",
+            BackgroundHex = "#0D1117", SurfaceHex = "#010409", CardHex = "#161B22", ElevatedHex = "#1F2630",
+            BorderHex = "#30363D", AccentHex = "#58A6FF",
+            TextHex = "#E6EDF3", SecondaryTextHex = "#9DA7B3", TertiaryTextHex = "#6E7681"
+        },
+        new ThemePalette
+        {
+            Name = "Grey Dark", BaseMode = "Dark",
+            BackgroundHex = "#242629", SurfaceHex = "#1D1F22", CardHex = "#2E3136", ElevatedHex = "#383C42",
+            BorderHex = "#43474E", AccentHex = "#60A5FA",
+            TextHex = "#ECEEF0", SecondaryTextHex = "#AAB1BC", TertiaryTextHex = "#7E8691"
+        },
+        new ThemePalette
+        {
+            Name = "Jet Dark", BaseMode = "Dark",
+            BackgroundHex = "#121212", SurfaceHex = "#0B0B0C", CardHex = "#1B1B1E", ElevatedHex = "#252529",
+            BorderHex = "#303036", AccentHex = "#3B82F6",
+            TextHex = "#F4F4F5", SecondaryTextHex = "#A1A1AA", TertiaryTextHex = "#71717A"
+        },
+        new ThemePalette
+        {
+            Name = "Pure Dark", BaseMode = "Dark",
+            BackgroundHex = "#000000", SurfaceHex = "#050506", CardHex = "#0F0F11", ElevatedHex = "#19191C",
+            BorderHex = "#26262A", AccentHex = "#60CDFF",
+            TextHex = "#FFFFFF", SecondaryTextHex = "#B3B3BC", TertiaryTextHex = "#7E7E88"
+        },
+        // White / Light themes
+        new ThemePalette
+        {
+            Name = "Wild White", BaseMode = "Light",
+            BackgroundHex = "#F8FAFC", SurfaceHex = "#EFF4F9", CardHex = "#FFFFFF", ElevatedHex = "#EEF3F8",
+            BorderHex = "#CBD5E1", AccentHex = "#0284C7",
+            TextHex = "#0F172A", SecondaryTextHex = "#475569", TertiaryTextHex = "#64748B"
+        },
+        new ThemePalette
+        {
+            Name = "Winter White", BaseMode = "Light",
+            BackgroundHex = "#F0F5FA", SurfaceHex = "#E4EDF6", CardHex = "#F9FCFF", ElevatedHex = "#E8F0F8",
+            BorderHex = "#C6D6E6", AccentHex = "#2563EB",
+            TextHex = "#102033", SecondaryTextHex = "#445A72", TertiaryTextHex = "#667D96"
+        },
+        new ThemePalette
+        {
+            Name = "Pure White", BaseMode = "Light",
+            BackgroundHex = "#FFFFFF", SurfaceHex = "#F6F6F6", CardHex = "#FFFFFF", ElevatedHex = "#F1F1F1",
+            BorderHex = "#E0E0E0", AccentHex = "#0067C0",
+            TextHex = "#111111", SecondaryTextHex = "#505050", TertiaryTextHex = "#737373"
+        },
+        new ThemePalette
+        {
+            Name = "Snow White", BaseMode = "Light",
+            BackgroundHex = "#F7F9FB", SurfaceHex = "#EDF1F5", CardHex = "#FFFFFF", ElevatedHex = "#F0F4F8",
+            BorderHex = "#D8E0E8", AccentHex = "#0F766E",
+            TextHex = "#1A202C", SecondaryTextHex = "#4A5568", TertiaryTextHex = "#718096"
+        },
+        new ThemePalette
+        {
+            Name = "Warm White", BaseMode = "Light",
+            BackgroundHex = "#FAF6F0", SurfaceHex = "#F1EAE0", CardHex = "#FFFDF9", ElevatedHex = "#F4EDE3",
+            BorderHex = "#DDD2C3", AccentHex = "#C26D2D",
+            TextHex = "#2B241D", SecondaryTextHex = "#625446", TertiaryTextHex = "#877664"
+        }
+    ];
+
+    public static ThemePalette? Find(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? null : BuiltIn.FirstOrDefault(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+}
+
 public sealed class AppSettings
 {
-    public string ThemeMode { get; set; } = "System"; // System | Dark | Light
+    public string ThemeMode { get; set; } = "System"; // System | Dark | Light | built-in ThemeCatalog name
     public string LaunchMode { get; set; } = "Windowed"; // Windowed | Maximized | Fullscreen
+    public string VideoLaunchMode { get; set; } = "SameAsApp"; // SameAsApp | Windowed | Maximized | Fullscreen | MiniPlayer
     public string FontFamilyName { get; set; } = "Poppins";
     public string AccentHex { get; set; } = "#0078D4";
     public string ActiveCustomTheme { get; set; } = "";

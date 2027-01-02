@@ -17,6 +17,12 @@ target/
 winui/bin/
 winui/obj/
 dist/
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+*.apk
+*.aab
 *.pdb
 *.exe
 *.dll

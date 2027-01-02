@@ -35,8 +35,11 @@ public partial class App : Application
         {
             if (args[i].Equals("--test-theme", StringComparison.OrdinalIgnoreCase))
             {
-                if (args[i + 1].Equals("light", StringComparison.OrdinalIgnoreCase)) Settings.ThemeMode = "Light";
-                else if (args[i + 1].Equals("dark", StringComparison.OrdinalIgnoreCase)) Settings.ThemeMode = "Dark";
+                var req = args[i + 1];
+                if (req.Equals("light", StringComparison.OrdinalIgnoreCase)) Settings.ThemeMode = "Light";
+                else if (req.Equals("dark", StringComparison.OrdinalIgnoreCase)) Settings.ThemeMode = "Dark";
+                else if (req.Equals("system", StringComparison.OrdinalIgnoreCase)) Settings.ThemeMode = "System";
+                else if (ThemeCatalog.Find(req) is { } tp) { Settings.ThemeMode = tp.Name; Settings.ActiveCustomTheme = ""; }
             }
             else if (args[i].Equals("--test-ambience", StringComparison.OrdinalIgnoreCase))
             {
